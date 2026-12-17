@@ -113,14 +113,14 @@ def wanted(db) -> dict[str, dict]:
             out[f"{kind}-{key}"] = dict(at=at.isoformat(), title=title, text=text.format(names=names))
 
         undecided = [i for i in issues if not sent(i, "decision")]
-        waiting = [i for i in issues if sent(i, "decision") and (i.get("decision") or {}).get("verdict") != "APPLY"
+        waiting = [i for i in issues if sent(i, "decision") and (i.get("decision") or {}).get("category") != "big_hni"
                    and not sent(i, "10x")]
-        rule = f"QIB {cfg.trigger_qib:g}x and big HNI {cfg.trigger_big_hni:g}x"
+        rule = f"QIB {cfg.trigger_qib:g}x, big HNI {cfg.trigger_big_hni:g}x and grey market {cfg.trigger_gmp:g}%"
         add("wake", on(cfg.decision_time, -20), undecided, "IPO tracker looks offline",
             "The decision on {names} is due at " + clock(cfg.decision_time) + ". Check that the app is running.", True)
         add("check", on(cfg.decision_time, 12), undecided, "No IPO decision was made",
-            "The app seems to be offline. Closing today: {names}. Check on NSE whether " + rule
-            + " are both reached, before " + clock(cfg.bank_cutoff) + ".", False)
+            "The app seems to be offline. Closing today: {names}. For a big HNI bid you need " + rule
+            + ". Check before " + clock(cfg.bank_cutoff) + ".", False)
         add("final", on(cfg.bank_cutoff, -25), waiting, "Last look before your bank closes",
             "The app seems to be offline, so later demand was not checked. Look at {names} on NSE: your rule is " + rule + ".", True)
     return out

@@ -24,19 +24,33 @@ Open http://localhost:8080/app/. Without a password it can only be opened from t
 | `api` | FastAPI |
 | `beat` | Every minute, asks which jobs are due |
 | `worker-fast` | NSE bids, grey market prices, alerts |
-| `worker-slow` | His videos, headlines and optional AI reading, so they never delay an alert |
+| `worker-slow` | His videos and headlines, so they never delay an alert |
 | `mongo`, `redis` | Data, and the job queue |
 
-**It works without AI, and AI is off by default.** Two things decide: your demand rule (QIB and big HNI), and Anant
-Ladha's view. The app finds his video by title, links to the moments where he talks about advice, listing gains, negatives and
-positives. Watch it, and skip the IPO if he puts you off. You can also note his view; "Negative" turns the verdict to Skip. A low estimated gain only adds a warning.
+### How it decides
 
-**AI is optional** (Settings, then "AI reading"). It reads the RHP, scanned anchor lists, his captions and the news, and adds a
-score. A low score, a low expected gain or a red flag can then turn an Apply into a Skip. Your own reading of his view always wins.
+Fixed rules, in this order, on the last day:
 
-- It needs `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` in `.env`. Models are chosen separately for each task.
-- RHP figures that do not appear in the document text are dropped, and units are converted in code.
-- Answers are cached by document, prompt and model, so re-reading the same thing is free.
+1. No live NSE data: no advice.
+2. Anant Ladha is negative on it: skip.
+3. QIB at 20x, big HNI at 20x **and** grey market at 25%: one big HNI bid of just over Rs 10 lakh.
+4. QIB at 5x, or grey market at 25%: one retail lot of about Rs 15,000.
+5. Otherwise skip. In the 2022 to 2026 data, retail bids lost money on average when QIB ended under 5x.
+
+**One big HNI bid at a time.** If that money is blocked in another IPO, or a better one closes the same day, the suggestion becomes
+retail. If a retail bid is in and the IPO passes later, you are told to cancel it and bid in big HNI. All limits are in Settings.
+
+### AI, for his videos only
+
+AI answers one question: does he like this IPO, and why? It can stop a bid (if he is negative) but never start one, and your own
+choice beats it. It is optional and free: put a key in `.env` and it starts.
+
+| Key | What it does |
+|---|---|
+| `GEMINI_API_KEY` | Listens to the YouTube video from its link. Works on a server |
+| `GROQ_API_KEY` | Reads the captions. Backs up Gemini, but has nothing to read where YouTube refuses captions |
+
+Claude and OpenRouter also work if you pick them in Settings. They cost money, so they are never used automatically.
 
 ## Alerts
 
@@ -62,7 +76,7 @@ your bank's cut-off if demand was still short. ntfy holds messages for at most 3
 - The track record uses final demand. At 2:30 PM bidding is unfinished, so some good IPOs first show Wait or Skip.
 - Key moments are found by keyword in automatic captions. They show where he speaks, not what he concludes.
 - YouTube refuses captions to many cloud servers. Videos are still found and linked there, but without key moments.
-- Score weights (AI only) are judgement, not fitted.
+- Old grey market prices are not available, so the 25% limit could not be tested on past IPOs.
 
 ## Put it on a server
 

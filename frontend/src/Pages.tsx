@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { api, day, PART, pct, rupees, stamp, times, words, type AlertRow, type Health as H, type Model, type Settings as S, type Study } from './api'
+import { api, day, pct, rupees, stamp, times, type AlertRow, type Health as H, type Settings as S, type Study } from './api'
 import { Err, Loading, Modal } from './ui'
 
 const Delivery = ({ a }: { a: AlertRow }) => {
@@ -36,52 +36,40 @@ export function TrackRecord() {
       <tbody>{q.data.recent.map(r => <tr key={r.symbol}><td>{r.symbol}</td><td>{day(r.listing_date)}</td><td className="r">{times(r.qib)}</td><td className="r">{times(r.big_hni)}</td><td className="r">{times(r.retail)}</td><td className={'r ' + (r.gain < 0 ? 'bad' : 'good')}>{pct(r.gain, true)}</td></tr>)}</tbody></table></div></section></>
 }
 
-const TASK: Record<string, [string, string]> = { rhp: ['Prospectus (RHP)', 'Long English document. Accuracy matters most here.'], anchors: ['Anchor list', 'Usually a scan, so the model must read PDFs or images.'],
-  video: ['Anant Ladha’s videos', 'Hindi captions, often misheard.'], news: ['News headlines', 'Short and easy. A cheap model is fine.'] }
-const cost = (m?: Model) => m ? `$${+m.usd_in.toFixed(3)} in, $${+m.usd_out.toFixed(3)} out per million tokens` : 'Not in the list of supported models'
-
-function ModelPick({ task, s, set, saved, models, keys }: { task: string; s: S; set: (s: S) => void; saved: S; models: Record<string, Model[]>; keys: H['keys'] }) {
-  const c = s.models[task], info = models[c.provider].find(m => m.id === c.model), dirty = JSON.stringify(c) !== JSON.stringify(saved.models[task])
-  const test = useMutation({ mutationFn: () => api<{ ok: boolean; message: string }>('test/model', 'POST', { task, ...c }) })
-  const put = (n: Partial<typeof c>) => { test.reset(); set({ ...s, models: { ...s.models, [task]: { ...c, ...n } } }) }
-  return <div className="field"><h3>{TASK[task][0]}</h3><span className="mute small">{TASK[task][1]}</span>
-    <select aria-label={TASK[task][0] + ' provider'} value={c.provider} onChange={e => { const p = e.target.value as 'anthropic' | 'openrouter'; put({ provider: p, model: p === 'anthropic' ? 'claude-opus-5-5' : 'anthropic/claude-opus-5.5' }) }}><option value="anthropic">Anthropic</option><option value="openrouter">OpenRouter</option></select>
-    <input aria-label={TASK[task][0] + ' model'} list={'m-' + c.provider} value={c.model} onChange={e => put({ model: e.target.value.trim() })} spellCheck={false} />
-    <span className="mute small">{cost(info)}{task === 'anchors' && info && !info.pdf && '. Scans go through OCR first, at $2 per 1,000 pages'}</span>
-    {!keys[c.provider] && <span className="small warn">{c.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENROUTER_API_KEY'} is not set in .env</span>}
-    <span className="row small"><button type="button" className="btn" disabled={dirty || test.isPending || !keys[c.provider]} onClick={() => test.mutate()}>{test.isPending ? 'Testing…' : 'Test'}</button>{dirty ? <span className="mute">Save first</span> : test.data && <span className={test.data.ok ? 'good' : 'bad'}>{test.data.message}</span>}</span><Err e={test.error} /></div>
-}
+const AI: Record<string, [string, string, string]> = {
+  gemini: ['Gemini', 'GEMINI_API_KEY', 'Free. Listens to the video itself, so it works on a server.'], groq: ['Groq', 'GROQ_API_KEY', 'Free. Reads the captions, which YouTube refuses to many servers.'],
+  anthropic: ['Claude', 'ANTHROPIC_API_KEY', 'Paid. Reads the captions.'], openrouter: ['OpenRouter', 'OPENROUTER_API_KEY', 'Paid. Reads the captions.'] }
 
 export function Settings() {
   const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['settings'], queryFn: () => api<S>('settings') }), m = useQuery({ queryKey: ['models'], queryFn: () => api<Record<string, Model[]>>('models') }), h = useQuery({ queryKey: ['health'], queryFn: () => api<H>('health') })
+  const q = useQuery({ queryKey: ['settings'], queryFn: () => api<S>('settings') }), h = useQuery({ queryKey: ['health'], queryFn: () => api<H>('health') })
   const [s, set] = useState<S | null>(null)
   useEffect(() => { if (q.data) set(q.data) }, [q.data])
-  const save = useMutation({ mutationFn: (b: S) => api<S>('settings', 'PUT', b), onSuccess: d => { qc.setQueryData(['settings'], d); qc.invalidateQueries({ queryKey: ['issues'] }) } })
-  const err = q.error ?? m.error ?? h.error
-  if (!s || !q.data || !m.data || !h.data) return err ? <Err e={err} /> : <Loading />
+  const save = useMutation({ mutationFn: (b: S) => api<S>('settings', 'PUT', b), onSuccess: d => { qc.setQueryData(['settings'], d); qc.invalidateQueries() } })
+  const err = q.error ?? h.error
+  if (!s || !q.data || !h.data) return err ? <Err e={err} /> : <Loading />
+  const ai = h.data.ai, paid = s.video_ai === 'anthropic' || s.video_ai === 'openrouter'
   const num = (k: keyof S, label: string, step = 1, note = '') => <label>{label}<input type="number" step={step} value={s[k] as number} onChange={e => set({ ...s, [k]: Number(e.target.value) })} />{note && <span className="mute small">{note}</span>}</label>
-  const weights = (k: 'weights_research' | 'weights_final') => <div className="form">{Object.entries(s[k]).map(([p, v]) => <label key={p}>{PART[p]}<input type="number" min={0} value={v} onChange={e => set({ ...s, [k]: { ...s[k], [p]: Number(e.target.value) } })} /></label>)}</div>
+  const time = (k: 'decision_time' | 'bank_cutoff', label: string, note = '') => <label>{label}<input type="time" value={s[k]} onChange={e => set({ ...s, [k]: e.target.value })} />{note && <span className="mute small">{note}</span>}</label>
   const dirty = JSON.stringify(s) !== JSON.stringify(q.data)
   return <form className="stack" style={{ gap: 20 }} onSubmit={e => { e.preventDefault(); save.mutate(s) }}><h1>Settings</h1>
-    <section className="card stack"><h2>When to alert and apply</h2><div className="form">
-      {num('trigger_qib', 'QIB demand (x)', .5)}{num('trigger_big_hni', 'Big HNI demand (x)', .5, 'You are alerted when both are reached.')}{s.ai_enabled && num('min_score', 'Minimum score')}{num('min_expected_gain_pct', 'Minimum expected listing gain (%)', .5, s.ai_enabled ? '' : 'Below this you get a warning, not a Skip.')}
-      <label>Decision time on the last day<input type="time" value={s.decision_time} onChange={e => set({ ...s, decision_time: e.target.value })} /></label>
-      <label>Your bank’s cut-off for HNI bids<input type="time" value={s.bank_cutoff} onChange={e => set({ ...s, bank_cutoff: e.target.value })} /><span className="mute small">Check with your bank. It can be earlier than the exchange’s.</span></label>
-      <label>Nightly update<input type="time" value={s.digest_time} disabled={!s.digest_on} onChange={e => set({ ...s, digest_time: e.target.value })} /><span className="check small"><input type="checkbox" checked={s.digest_on} onChange={e => set({ ...s, digest_on: e.target.checked })} aria-label="Send the nightly update" /><span className="mute">Demand and money to keep ready, for IPOs he has covered</span></span></label>
+    <section className="card stack"><h2>When to bid ₹10 lakh in big HNI</h2><p className="mute small">All three must pass.</p><div className="form">
+      {num('trigger_qib', 'QIB demand (x)')}{num('trigger_big_hni', 'Big HNI demand (x)')}{num('trigger_gmp', 'Grey market premium (%)')}
+      {num('hni_slots', 'Big HNI bids you can fund at once', 1, 'When they overlap, the better one gets the money and the rest go to retail.')}</div></section>
+    <section className="card stack"><h2>Otherwise</h2><div className="form">
+      {num('retail_min_qib', 'Retail when QIB is at least (x)', 1, 'Or when the grey market passes the limit above. Below that, skip. Set 0 to bid retail on everything.')}</div></section>
+    <section className="card stack"><h2>Times</h2><div className="form">{time('decision_time', 'Decision on the last day')}{time('bank_cutoff', 'Your bank’s cut-off for HNI bids', 'Check with your bank. It can be earlier than the exchange’s.')}
+      <label>Nightly update<input type="time" value={s.digest_time} disabled={!s.digest_on} onChange={e => set({ ...s, digest_time: e.target.value })} /><span className="check small"><input type="checkbox" checked={s.digest_on} onChange={e => set({ ...s, digest_on: e.target.checked })} aria-label="Send the nightly update" /><span className="mute">On</span></span></label>
       {num('tax_pct', 'Tax on short-term gains (%)', .1)}</div></section>
-    <section className="card stack"><h2>AI reading (optional)</h2>
-      <label className="check"><input type="checkbox" checked={s.ai_enabled} onChange={e => set({ ...s, ai_enabled: e.target.checked })} /><span>Let AI read the prospectus, anchor list, videos and news</span></label>
-      <p className="mute small">{s.ai_enabled ? 'On: adds a score. A low score, low expected gain or red flag can turn an Apply into a Skip.' : 'Off: your demand rule and his view decide. Nothing is sent to any AI service, and no key is needed.'}</p></section>
-    {s.ai_enabled && <>    <section className="card stack"><h2>AI models</h2><p className="mute small">Models only read documents and captions. Scores and decisions are fixed rules. Keys go in the .env file, never here.</p>
-      <datalist id="m-anthropic">{m.data.anthropic.map(x => <option key={x.id} value={x.id}>{cost(x)}</option>)}</datalist><datalist id="m-openrouter">{m.data.openrouter.map(x => <option key={x.id} value={x.id}>{cost(x)}</option>)}</datalist>
-      <div className="form" style={{ gap: 24 }}>{Object.keys(TASK).map(t => <ModelPick key={t} task={t} s={s} set={set} saved={q.data} models={m.data} keys={h.data.keys} />)}</div>
-      <div className="form">{num('monthly_llm_budget_usd', 'Monthly AI budget (US$)', 1, `$${h.data.spent.toFixed(2)} used this month. Reading stops at the limit.`)}</div></section>
-    <section className="card stack"><h2>Score weights</h2><h3>Before bidding opens</h3>{weights('weights_research')}<h3>Once bids come in</h3>{weights('weights_final')}</section></>}
+    <section className="card stack"><h2>AI for his videos</h2><p className="mute small">It only tells you whether he likes an IPO and why. Fixed rules make every decision. Keys go in the .env file on the server.</p>
+      <div className="form"><label>Who reads them<select value={s.video_ai} onChange={e => set({ ...s, video_ai: e.target.value, video_model: null })}><option value="auto">Automatic, free ones only</option>{Object.entries(AI).map(([k, [n]]) => <option key={k} value={k}>{n}</option>)}<option value="off">Nobody</option></select></label>
+        {AI[s.video_ai] && <label>Model<input value={s.video_model ?? ''} placeholder={ai.models[s.video_ai]} onChange={e => set({ ...s, video_model: e.target.value.trim() || null })} spellCheck={false} /><span className="mute small">Leave empty for the usual one.</span></label>}
+        {paid && num('monthly_llm_budget_usd', 'Monthly budget (US$)', 1, `$${h.data.spent.toFixed(2)} used this month.`)}</div>
+      <ul className="checks">{Object.entries(AI).filter(([k]) => s.video_ai === 'auto' ? k === 'gemini' || k === 'groq' : k === s.video_ai).map(([k, [n, key, note]]) => <li key={k}><b className={ai.keys[k] ? 'good' : 'mute'}>{ai.keys[k] ? '✓' : '–'}</b><div>{n}: {ai.keys[k] ? 'key is set' : <>add <code>{key}</code></>}<span className="mute small">{note}</span></div></li>)}</ul></section>
     <div className="row"><button className="btn main" disabled={!dirty || save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</button>{dirty && <button type="button" className="btn" onClick={() => set(q.data)}>Discard changes</button>}{save.isSuccess && !dirty && <span className="good" role="status">Saved</span>}</div><Err e={save.error} /></form>
 }
 
-const JOB: Record<string, string> = { discover: 'Find IPOs', gmp: 'Grey market prices', watch: 'Check bids', demand_alerts: 'Demand and decision alerts', safety_net: 'Standby warnings on ntfy', follow_up: 'Allotment, listing and results', digest: 'Nightly update', videos: 'Find his videos', research: 'Headlines and documents', research_alerts: 'Research alerts', history: 'Update history' }
+const JOB: Record<string, string> = { discover: 'Find IPOs', gmp: 'Grey market prices', watch: 'Check bids', demand_alerts: 'Demand and decision alerts', safety_net: 'Standby warnings on ntfy', follow_up: 'Allotment, listing and results', digest: 'Nightly update', videos: 'Find his videos', headlines: 'Headlines', research_alerts: 'Research alerts', history: 'Update history' }
 
 export function Health() {
   const qc = useQueryClient()
@@ -92,13 +80,13 @@ export function Health() {
   const h = q.data, K = ({ on, name }: { on: boolean; name: string }) => <span className={'tag ' + (on ? 'good' : 'warn')}>{name}: {on ? 'set up' : 'not set'}</span>
   return <><section className="stack"><h1>Health</h1>
     {h.scheduler_minutes > 3 && <p className="error">The scheduler last ran {h.scheduler_minutes > 9999 ? 'never' : `${Math.round(h.scheduler_minutes)} minutes ago`}. Check that the beat container is running.</p>}
-    <div className="card stack"><div className="row"><K on={h.keys.phone} name="Phone alerts" /><span className={'tag ' + (h.keys.email ? 'good' : '')}>Email: {h.keys.email ? 'set up' : 'not used'}</span>{h.ai.on ? <><K on={h.keys.anthropic} name="Anthropic" /><K on={h.keys.openrouter} name="OpenRouter" /></> : <span className="tag">AI reading: off</span>}
+    <div className="card stack"><div className="row"><K on={h.keys.phone} name="Phone alerts" /><span className={'tag ' + (h.keys.email ? 'good' : '')}>Email: {h.keys.email ? 'set up' : 'not used'}</span><span className={'tag ' + (h.ai.using.length ? 'good' : '')}>AI for videos: {h.ai.using.length ? h.ai.using.map(p => AI[p][0]).join(', then ') : 'no key'}</span>
       {h.keys.email && <button className="btn" disabled={mail.isPending} onClick={() => mail.mutate()}>Send a test email</button>}{mail.data && <span className={'small ' + (mail.data.ok ? 'good' : 'bad')}>{mail.data.message}</span>}</div>
-      <p className="mute small"><a href="#/phone">Phone alerts</a> are set up in the app. Email and AI keys are optional: set them in .env, then run docker compose up -d.{h.ai.on && ` AI spending this month: $${h.spent.toFixed(2)} of $${h.budget}.`}</p></div></section>
+      <p className="mute small"><a href="#/phone">Phone alerts</a> are set up in the app. Email and AI keys are optional: set them in .env, then run docker compose up -d.</p></div></section>
     {h.sleep_gaps.length > 0 && <section className="card stack"><h2>Time missed during market hours</h2><ul className="plain num">{[...h.sleep_gaps].reverse().map(g => <li key={g.from}>{stamp(g.from)} to {new Date(g.to).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })} <span className="mute">({g.minutes} minutes)</span></li>)}</ul>
       <p className="small">The app was not running or the computer was asleep.</p></section>}
     <section className="card stack"><h2>Jobs</h2><Err e={run.error} /><div className="scroll"><table><thead><tr><th>Job</th><th>State</th><th>Last run</th><th>Result</th><th /></tr></thead><tbody>
       {h.jobs.map(j => <tr key={j.name}><td>{JOB[j.name]}</td><td>{j.running ? <span className="tag info">Running</span> : j.ok == null ? <span className="tag">Not run yet</span> : j.ok ? <span className="tag good">OK</span> : <span className="tag bad">Failed</span>}</td><td className="small mute">{stamp(j.ts)}</td><td className="small">{j.message || '–'}</td><td><button className="btn small" disabled={!!j.running || run.isPending} onClick={() => run.mutate(j.name)}>Run now</button></td></tr>)}</tbody></table></div></section>
-    {(h.ai.on || h.calls.length > 0) && <section className="card stack"><h2>Recent AI calls</h2>{h.calls.length === 0 ? <p className="mute">None yet.</p> : <div className="scroll"><table className="num small"><thead><tr><th>When</th><th>Task</th><th>For</th><th>Model</th><th className="r">Tokens in</th><th className="r">Tokens out</th><th className="r">Cost</th><th>Result</th></tr></thead><tbody>
-      {h.calls.map((c, i) => <tr key={i}><td>{stamp(c.ts)}</td><td>{words(c.task)}</td><td>{c.subject}</td><td>{c.model}</td><td className="r">{c.tokens_in.toLocaleString()}</td><td className="r">{c.tokens_out.toLocaleString()}</td><td className="r">${c.usd.toFixed(3)}</td><td className={c.error ? 'bad' : 'good'}>{c.error ?? 'OK'}</td></tr>)}</tbody></table></div>}</section>}</>
+    {h.calls.length > 0 && <section className="card stack"><h2>Recent AI calls</h2><div className="scroll"><table className="num small"><thead><tr><th>When</th><th>Video</th><th>Model</th><th className="r">Cost</th><th>Result</th></tr></thead><tbody>
+      {h.calls.map((c, i) => <tr key={i}><td>{stamp(c.ts)}</td><td>{c.subject}</td><td>{c.model}</td><td className="r">{c.usd ? '$' + c.usd.toFixed(3) : 'Free'}</td><td className={c.error ? 'bad' : 'good'}>{c.error ?? 'OK'}</td></tr>)}</tbody></table></div></section>}</>
 }

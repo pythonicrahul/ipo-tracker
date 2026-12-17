@@ -5,7 +5,7 @@ description = "Mainboard IPO research, subscription watch and alerts"
 requires-python = ">=3.12,<3.15"
 dependencies = [
   "anthropic", "beautifulsoup4", "celery[redis]", "fastapi", "httpx", "jinja2", "numpy",
-  "pydantic>=2", "pymongo", "pypdf", "uvicorn", "yt-dlp",
+  "pydantic>=2", "pymongo", "uvicorn", "yt-dlp",
 ]
 [dependency-groups]
 dev = ["pytest", "mongomock"]

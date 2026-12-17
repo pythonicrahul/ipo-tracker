@@ -33,8 +33,7 @@ function Shell({ session }: { session: Session }) {
     <nav>{NAV.map(([k, n, d]) => <a key={k} href={'#/' + k} aria-current={k === page || (k === '' && page === 'ipo') ? 'page' : undefined}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={d} /></svg>{n}</a>)}</nav>
     <div className="foot">{h && <a href="#/health"><i className={'dot ' + (h.scheduler_minutes > 3 ? 'bad' : failed ? 'warn' : '')} />{h.scheduler_minutes > 3 ? 'Not running' : failed ? `${failed} job${failed > 1 ? 's' : ''} failing` : 'Running normally'}</a>}
       {session.password && <button className="link small" style={{ justifySelf: 'start', color: 'inherit' }} onClick={() => out.mutate()}>Sign out</button>}</div></header>
-    <main>{h && h.ai.on && h.ai.missing.length > 0 && <p className="notice">AI reading is on, but {h.ai.missing.join(' and ')} {h.ai.missing.length > 1 ? 'are' : 'is'} not set in .env. Add it, or turn AI reading off in <a href="#/settings">Settings</a>.</p>}
-      {h && !h.keys.phone && !h.keys.email && page !== 'phone' && <p className="notice">Alerts only show up in this app for now. <a href="#/phone">Send them to your phone</a></p>}
+    <main>{h && !h.keys.phone && !h.keys.email && page !== 'phone' && <p className="notice">Alerts only show up in this app for now. <a href="#/phone">Send them to your phone</a></p>}
       {page === 'ipo' && arg ? <Detail key={arg} symbol={decodeURIComponent(arg)} /> : page === 'alerts' ? <Alerts /> : page === 'phone' ? <Phone /> : page === 'record' ? <TrackRecord /> : page === 'settings' ? <Settings /> : page === 'health' ? <Health /> : <Dashboard />}</main></div>
 }
 

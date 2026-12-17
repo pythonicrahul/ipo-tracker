@@ -11,11 +11,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 from pymongo.errors import PyMongoError
 
-from . import alerts, auth, backtest, lifecycle, phone, pipeline
-from .analysis import extract
-from .config import TASKS, ModelChoice, Settings, now, secret
+from . import alerts, auth, backtest, lifecycle, phone, pipeline, video_ai
+from .config import Settings, now, secret
 from .db import get_db, get_meta, get_settings, prepare, set_meta
-from .llm import providers
 from .worker import enqueue
 
 log = logging.getLogger(__name__)
@@ -93,13 +91,13 @@ def issues(db=Depends(get_db)):
     rows = []
     for i in db.issues.find({"end": {"$gte": recent}}).sort([("end", 1), ("_id", 1)]):
         v = view(db, i)
-        rows.append({k: v[k] for k in ("phase", "phase_label", "next", "card", "gmp", "snap", "gain", "funds", "allotment_day", "listing_day", "crossed")}
+        rows.append({k: v[k] for k in ("phase", "phase_label", "next", "checks", "money", "gmp", "snap", "gain", "funds", "allotment_day", "listing_day", "crossed")}
                     | {"symbol": i["_id"], **{k: i.get(k) for k in ("name", "start", "end", "price_low", "price_high", "lot", "mine", "result")},
-                       "verdict": v["decision"]["verdict"],
+                       "verdict": v["decision"]["verdict"], "headline": v["decision"]["headline"],
                        "video": v["video"] and {k: v["video"][k] for k in ("id", "url", "title", "stance", "source")}})
     s = get_settings(db)
-    return {"issues": rows, "ai": s.ai_enabled, "decision_time": s.decision_time, "pipeline": get_meta(db, "pipeline", []), "now": now().isoformat(),
-            "rule": {"qib": s.trigger_qib, "big_hni": s.trigger_big_hni}}
+    return {"issues": rows, "decision_time": s.decision_time, "pipeline": get_meta(db, "pipeline", []), "now": now().isoformat(),
+            "rule": {"qib": s.trigger_qib, "big_hni": s.trigger_big_hni, "gmp": s.trigger_gmp}}
 
 
 @app.get("/api/issues/{symbol}")
@@ -147,15 +145,24 @@ def act(symbol: str, body: UserAction, db=Depends(get_db)):
     return view(db, find(db, symbol))["next"]
 
 
-@app.post("/api/issues/{symbol}/reread", dependencies=WRITE)
-def reread(symbol: str, db=Depends(get_db)):
-    """Forget what was read for this IPO and read it again with the current models."""
-    i = find(db, symbol)
-    db.facts.delete_many({"symbol": i["_id"]})
-    db.videos.update_many({"views.symbol": i["_id"]}, {"$set": {"status": "fetched", "tries": 0}})
-    enqueue("research")
-    enqueue("videos")
-    return {"ok": True}
+@app.post("/api/videos/{video_id}/reread", dependencies=WRITE)
+def reread(video_id: str, db=Depends(get_db)):
+    """Let the AI go through one video again now."""
+    v = db.videos.find_one({"_id": video_id})
+    if not v:
+        raise HTTPException(404, "no such video")
+    if not video_ai.is_on(get_settings(db)):
+        return {"ok": False, "message": "No AI key is set"}
+    week = (now().date() - pipeline.timedelta(days=8)).isoformat()
+    candidates = list(db.issues.find({"end": {"$gte": week}}, {"name": 1}).sort("_id", 1))
+    try:
+        facts = video_ai.understand(db, v, candidates, fresh=True)
+    except video_ai.Unavailable as e:
+        return {"ok": False, "message": str(e)}
+    views = [x | {"symbol": pipeline.match_symbol(x, candidates)} for x in facts["ipos"]]
+    db.videos.update_one({"_id": video_id}, {"$set": {"views": views, "read_by": facts["model"], "status": "done", "tries": 0}})
+    said = "; ".join(f"{x['name']}: {x['stance'].replace('_', ' ')}" for x in views) or "he analyses no IPO in it"
+    return {"ok": True, "message": f"{facts['model']} says {said}"}
 
 
 @app.get("/api/alerts")
@@ -190,26 +197,8 @@ def save_settings(body: dict, db=Depends(get_db)):
         s = Settings(**body)
     except ValidationError as e:
         raise HTTPException(422, "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())) from e
-    chosen = {c.model for c in s.models.values() if c.provider == "openrouter"}
-    if chosen:
-        try:
-            unknown = chosen - set(providers.openrouter_models(db))
-        except providers.Unavailable as e:
-            raise HTTPException(503, str(e)) from e
-        if unknown:
-            raise HTTPException(422, f"not on OpenRouter, or no strict JSON support: {', '.join(sorted(unknown))}")
     set_meta(db, "settings", s.model_dump())
     return s
-
-
-@app.get("/api/models")
-def models(db=Depends(get_db)):
-    try:
-        router = sorted(providers.openrouter_models(db).values(), key=lambda m: m["id"])
-    except providers.Unavailable:
-        router = []
-    return {"anthropic": [{"id": k, "name": k, "usd_in": v[0], "usd_out": v[1], "pdf": True} for k, v in providers.ANTHROPIC_PRICES.items()],
-            "openrouter": router}
 
 
 @app.get("/api/health")
@@ -219,11 +208,12 @@ def health(db=Depends(get_db)):
     return {"jobs": [{"name": j, "queue": q, **{k: runs.get(j, {}).get(k) for k in ("ok", "ts", "last_ok", "message", "seconds", "running")}}
                      for j, (_, q) in pipeline.JOBS.items()],
             "scheduler_minutes": round(min(pipeline.minutes_since(db, "heartbeat"), 99999), 1),
-            "keys": {"anthropic": bool(secret("ANTHROPIC_API_KEY")), "openrouter": bool(secret("OPENROUTER_API_KEY")), "email": alerts.configured(), "phone": phone.is_on(db)},
+            "keys": {"email": alerts.configured(), "phone": phone.is_on(db)},
+            "ai": {"using": video_ai.chain(s), "wanted": s.video_ai,
+                   "keys": {p: bool(secret(k)) for p, (k, _) in video_ai.PROVIDERS.items()},
+                   "models": {p: m for p, (_, m) in video_ai.PROVIDERS.items()}},
             "sleep_gaps": [g for g in get_meta(db, "sleep_gaps", []) if g["to"] >= (now() - pipeline.timedelta(days=3)).isoformat()],
-            "ai": {"on": s.ai_enabled, "missing": sorted({providers.key_name(c.provider) for c in s.models.values()
-                                                          if not secret(providers.key_name(c.provider))}) if s.ai_enabled else []},
-            "spent": round(providers.spent_this_month(db), 3), "budget": s.monthly_llm_budget_usd, "calls": calls}
+            "spent": round(video_ai.spent_this_month(db), 3), "budget": s.monthly_llm_budget_usd, "calls": calls}
 
 
 @app.post("/api/jobs/{name}", dependencies=WRITE)
@@ -232,29 +222,6 @@ def run_now(name: str):
         raise HTTPException(404, "no such job")
     enqueue(name)
     return {"queued": name}
-
-
-class ModelTest(ModelChoice):
-    task: Literal["rhp", "anchors", "video", "news"]
-
-
-SAMPLE = [{"title": "Example Foods IPO subscribed 12 times on day 2", "date": ""}, {"title": "Example Foods faces tax notice before IPO", "date": ""}]
-
-
-@app.post("/api/test/model", dependencies=WRITE)
-def test_model(body: ModelTest, db=Depends(get_db)):
-    """One small paid call through the chosen model, using the saved settings for everything else."""
-    cfg = get_settings(db)
-    saved = cfg.models[body.task]
-    if (saved.provider, saved.model) != (body.provider, body.model):
-        raise HTTPException(409, "save settings first")
-    heads = "\n".join(h["title"] for h in SAMPLE)
-    try:
-        r = providers.ask(db, body.task, extract.NewsFacts, extract.SYSTEM, f"Headlines:\n{heads}\nSummarise the sentiment.",
-                          effort="low", subject="test", fresh=True)
-    except providers.Unavailable as e:
-        return {"ok": False, "message": str(e)}
-    return {"ok": True, "message": f"Replied: {r['sentiment'].replace('_', ' ')}"}
 
 
 class Phone(BaseModel):

@@ -1,4 +1,3 @@
-{% set names = {'gmp':'Grey market premium','anchor':'Anchor quality','valuation':'Valuation vs peers','fundamentals':'Business and RHP','video':'Anant Ladha','mood':'Market mood and news','qib':'QIB demand','big_hni':'Big HNI demand','retail':'Retail demand','small_hni':'Small HNI'} %}
 {% set cats = {'big_hni':'Big HNI','small_hni':'Small HNI','retail':'Retail'} %}
 {% macro h(t) %}<h3 style="margin:24px 0 6px;font-size:15px">{{ t }}</h3>{% endmacro %}
 {% macro bullets(xs) %}<ul style="margin:4px 0;padding-left:20px">{% for x in xs %}<li>{{ x }}</li>{% endfor %}</ul>{% endmacro %}
@@ -16,11 +15,8 @@
 </div>
 {% endif %}
 
-{% if ai %}
-<p style="font-size:17px;margin:14px 0 4px"><b>Score: {{ card.score if card.score is not none else 'not available' }}{% if card.score is not none %}/100{% endif %}</b>
-<span style="color:#555;font-size:13px"> · based on {{ card.completeness }}% of the inputs{% if card.capped %} · capped at 45 by a red flag{% endif %}</span></p>
-{% if card.flags %}<p style="color:#8a1c1c;margin:4px 0"><b>Red flags:</b> {{ card.flags|join('; ') }}</p>{% endif %}
-{% endif %}
+{{ h('Big HNI rule') }}<ul style="margin:4px 0;padding-left:20px">{% for c in checks %}<li>{{ '✓' if c.ok else '✗' }} {{ c.name }} {{ 'unknown' if c.value is none else ('%+.0f'|format(c.value) ~ '%' if c.unit == '%' else c.value|times) }}, needs {{ '%g'|format(c.need) }}{{ c.unit }}</li>{% endfor %}</ul>
+{% if crossed and not money.free %}<p style="margin:4px 0">{{ money.why }}.</p>{% elif money.note %}<p style="margin:4px 0">{{ money.note }}.</p>{% endif %}
 
 {% if video %}{{ h('Anant Ladha: ' ~ (video.stance|replace('_',' ') if video.stance else 'video')) }}
 <p style="margin:4px 0">{% if video.rank %}Ranked {{ video.rank }} of {{ video.ranked_out_of }}. {% endif %}{{ video.summary or '' }} <a href="{{ video.url }}">{{ video.title }}</a></p>
@@ -42,26 +38,9 @@
 <p style="color:#555;font-size:12px">{% if estimates %}After tax. Expected listing gain {{ gain|pct }}, from {% endif %}{% for k, v in estimates.items() %}{{ k }} ({{ v|pct }}){{ ', ' if not loop.last else '.' }}{% endfor %} Chances fall as more bids arrive before closing. Use one category only. HNI bids can't be withdrawn or lowered.</p>
 {% endif %}
 
-{% if rhp %}
-{{ h('The business') }}
-<p style="margin:4px 0">{{ rhp.business }}</p>
-{{ h('For') }}{{ bullets(rhp.positives[:3]) }}
-{{ h('Against') }}{{ bullets(rhp.risks[:3]) }}
-{{ h('Valuation') }}
-<p style="margin:4px 0">P/E {{ '%.1f'|format(issue_pe) if issue_pe else 'not available' }}{% if peers %} against {% for p in peers[:5] %}{{ p.name }} {{ '%.1f'|format(p.pe) }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}.
-Fresh issue {{ '₹%g cr'|format(rhp.fresh_issue_cr) if rhp.fresh_issue_cr else 'none' }}, existing owners selling {{ '₹%g cr'|format(rhp.offer_for_sale_cr) if rhp.offer_for_sale_cr else 'none' }}.</p>
-{% if rhp.shareholder_quota %}<p style="background:#e8f4ea;padding:8px 10px"><b>Shareholder quota:</b> {{ rhp.shareholder_quota_terms or 'see the RHP for terms' }} If you qualify, this can be an extra application. Confirm the terms in the RHP.</p>{% endif %}
-{% endif %}
-
 {% if gmp %}{{ h('Grey market premium') }}<p style="margin:4px 0">₹{{ '%g'|format(gmp.premium) }} ({{ gmp.pct|pct }}){% if gmp_before is not none %}, was {{ gmp_before|pct }} a day or more ago{% endif %}. Unofficial and easily moved.</p>{% endif %}
 
-{% if anchor %}{{ h('Anchor investors') }}<p style="margin:4px 0">{% for x in anchor.investors[:10] %}{{ x.name }}{% if x.percent_of_anchor_book %} ({{ x.percent_of_anchor_book|pct }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}{% if anchor.investors|length > 10 %} and {{ anchor.investors|length - 10 }} more{% endif %}</p>{% endif %}
-
-{% if news %}{{ h('News: ' ~ news.sentiment|replace('_',' ')) }}{{ bullets(news.key_points[:3]) }}{% elif headlines %}{{ h('Headlines') }}<ul style="margin:4px 0;padding-left:20px">{% for x in headlines[:4] %}<li><a href="{{ x.link }}">{{ x.title }}</a></li>{% endfor %}</ul>{% endif %}
-
-{% if ai %}{{ h('How the score was built') }}
-<table style="border-collapse:collapse">{% for k, v in card.parts.items() %}<tr><td {{ td|safe }}>{{ names[k] }}</td><td {{ td|safe }}>{{ v if v is not none else 'missing' }}</td><td {{ td|safe }}>weight {{ card.weights[k] }}</td></tr>{% endfor %}</table>{% endif %}
-{% if gaps and ai %}<p style="color:#8a5a00"><b>Missing:</b> {% for k, v in gaps.items() %}{{ k }} ({{ v }}){{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
+{% if headlines %}{{ h('Headlines') }}<ul style="margin:4px 0;padding-left:20px">{% for x in headlines[:4] %}<li><a href="{{ x.link }}">{{ x.title }}</a></li>{% endfor %}</ul>{% endif %}
 
 {% if stage == 'research' %}{{ h('What to do now') }}
 <p style="margin:4px 0">Don't apply yet. If you like it, keep {{ funds|rupees }} ready for a big HNI bid through net-banking ASBA. Your decision email comes on {{ i.end|day }} around {{ decision_time }}.</p>{% endif %}

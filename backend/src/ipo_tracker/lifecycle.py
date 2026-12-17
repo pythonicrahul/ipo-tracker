@@ -43,7 +43,7 @@ def next_action(i: dict, st: str, a: dict, cfg: Settings, now: datetime) -> dict
     mine, today = i.get("mine") or {}, now.date().isoformat()
     status = mine.get("status")
     to_watch = bool(video) and not video["stance"] and not (i.get("view") or {}).get("watched")
-    keen = ((a["card"]["score"] or 0) >= cfg.min_score) if a["ai"] else bool(video) and video["stance"] in ("positive", "strong_positive")
+    keen = bool(video) and video["stance"] in ("positive", "strong_positive")
     decision_at = clock(cfg.decision_time)
     if st == "listed":
         r = i["result"]
@@ -73,8 +73,8 @@ def next_action(i: dict, st: str, a: dict, cfg: Settings, now: datetime) -> dict
             return act("you", f"Watch Anant Ladha's video. Skip this IPO if he puts you off. {opens}", "watch", "skip")
         return act("app", opens if video else f"Waiting for Anant Ladha's video. {opens}", "skip")
     if st == "open":
-        if a["crossed"] and funds:
-            return act("you", f"Already past your demand rule. You can apply now, but HNI bids can't be withdrawn, and waiting until {day(i['end'])} doesn't lower your chances.",
+        if a["crossed"] and funds and a["money"]["free"]:
+            return act("you", f"Already passes your big HNI rule. You can apply now, but HNI bids can't be withdrawn, and waiting until {day(i['end'])} doesn't lower your chances.",
                        *(["watch"] if to_watch else []), "applied", "skip")
         if to_watch:
             return act("you", f"Watch Anant Ladha's video, and skip this IPO if he puts you off. The decision comes on {day(i['end'])} at {decision_at}.", "watch", "applied", "skip")
@@ -92,10 +92,8 @@ def next_action(i: dict, st: str, a: dict, cfg: Settings, now: datetime) -> dict
             return act("done", f"Your bank's {clock(cfg.bank_cutoff)} cut-off has passed. Record it if you applied.", "applied", "skip")
         if v == "APPLY":
             o = verdict["option"]
-            return act("you", f"Apply in {CATEGORY[o['category']]} before {clock(cfg.bank_cutoff)}: {o['shares_bid']:,} shares at ₹{i['price_high']:g}.",
+            return act("you", f"Apply in {CATEGORY[o['category']]} before {clock(cfg.bank_cutoff)}: {o['shares_bid']:,} shares at ₹{i['price_high']:g}, about ₹{o['amount']:,.0f}. {verdict['reasons'][0]}.",
                        "applied", *(["watch"] if to_watch else []), "skip", urgent=True)
-        if v == "WAIT":
-            return act("app", f"Waiting for your demand rule until {clock(cfg.bank_cutoff)}. You will be alerted if it crosses.", "applied", "skip")
         if v == "NO DATA":
             return act("you", "Live data is missing. Check NSE yourself before deciding.", "applied", "skip", urgent=True)
         return act("done", f"Skip. {verdict['reasons'][0]}.", "applied")

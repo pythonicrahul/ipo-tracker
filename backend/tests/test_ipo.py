@@ -7,22 +7,20 @@ import pytest
 
 import mongomock
 
-from ipo_tracker import alerts, allotment, auth, db as dbm, lifecycle, phone, pipeline, scoring
-from ipo_tracker.analysis import extract
+from ipo_tracker import alerts, allotment, auth, db as dbm, lifecycle, phone, pipeline, video_ai
 from ipo_tracker.config import IST, Settings
-from ipo_tracker.llm import providers
 from ipo_tracker.sources import http, nse, web, youtube
 
 F = Path(__file__).parent / "fixtures"
 load = lambda n: json.loads((F / n).read_text())
 NOW = datetime(2026, 12, 21, 14, 35, tzinfo=IST)
-KEYS = ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "ALERT_TO", "NTFY_TOKEN", "APP_PASSWORD", "APP_HOST", "SESSION_SECRET")
+KEYS = ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY", "GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "ALERT_TO", "NTFY_TOKEN", "APP_PASSWORD", "APP_HOST", "SESSION_SECRET")
 
 
 @pytest.fixture
 def at(monkeypatch):
     def set_time(t):
-        for m in (pipeline, alerts, dbm, providers, phone):
+        for m in (pipeline, alerts, dbm, video_ai, phone):
             monkeypatch.setattr(m, "now", lambda: t)
     set_time(NOW)
     return set_time
@@ -53,10 +51,6 @@ def mailbox(monkeypatch, con):
     monkeypatch.setenv("ALERT_TO", "b@example.com")
     monkeypatch.setattr(alerts.smtplib, "SMTP_SSL", SMTP)
     return sent
-
-
-def ai_on(con, **k):
-    dbm.set_meta(con, "settings", Settings(ai_enabled=True, **k).model_dump())
 
 
 def add_video(con, title="Carlsberg India IPO review", vid="abcdefghijk"):
@@ -165,29 +159,11 @@ def test_formula_matches_published_allotments(price, lot, times, bid, minimum, a
     assert actual * .9 < o.odds <= actual        # close, and never optimistic
 
 
-# --- scoring
-
-def test_missing_inputs_lower_completeness_not_score():
-    w = {"gmp": 50, "anchor": 50}
-    c = scoring.combine({"gmp": .8, "anchor": None}, w, [])
-    assert c["score"] == 80 and c["completeness"] == 50
-    assert scoring.combine({"gmp": .9, "anchor": .9}, w, ["x"])["score"] == 45
-    assert scoring.combine({"gmp": .8}, {"gmp": 10, "anchor": 90}, [])["score"] is None
-    assert scoring.combine({}, w, [])["score"] is None
-
-
-def test_video_rank_and_stance():
-    v = dict(stance="cautious", rank=4, ranked_out_of=4)
-    assert scoring.video_score(v) < scoring.video_score(v | {"rank": 1}) < 0.75
-
-
 # --- decisions and alerts
 
-def good(con):
-    """Inputs strong enough to clear the score rules."""
-    con.gmp.insert_one(dict(symbol="CARLINDIA", ts=NOW.isoformat(), premium=90, pct=21, source_updated=""))
-    dbm.put_fact(con, "CARLINDIA", "anchor", {"investors": [
-        {"name": f"MF{i}", "kind": "domestic_mutual_fund", "percent_of_anchor_book": 10} for i in range(10)]})
+def good(con, pct=30, symbol="CARLINDIA"):
+    """A grey market price that passes the big HNI rule."""
+    con.gmp.insert_one(dict(symbol=symbol, ts=NOW.isoformat(), premium=90, pct=pct, source_updated=""))
 
 
 def verdict(con):
@@ -202,19 +178,85 @@ def test_verdicts(con):
     assert v["verdict"] == "APPLY" and v["option"]["category"] == "big_hni"
 
 
-def test_below_ten_x_waits_and_stale_data_gives_no_advice(con):
+@pytest.mark.parametrize("qib,big,pct,expected", [
+    (20, 20, 25, "big_hni"),          # exactly at all three limits
+    (19.9, 60, 60, "retail"), (60, 19.9, 60, "retail"), (60, 60, 24.9, "retail"), (60, 60, None, "retail"),
+    (5, 0, 0, "retail"), (1, 1, 56, "retail"),          # decent demand, or a strong grey market
+    (4.9, 60, 10, None), (1, 1, None, None)])
+def test_big_hni_needs_all_three_else_retail_else_skip(con, qib, big, pct, expected):
+    if pct is not None:
+        good(con, pct)
+    snap(con, qib, big)
+    v = verdict(con)
+    assert (v["option"] or {}).get("category") == expected and v["verdict"] == ("APPLY" if expected else "SKIP")
+    if expected == "retail":
+        assert v["option"]["amount"] < 16_000
+
+
+def test_retail_for_everything_is_possible(con):
+    dbm.set_meta(con, "settings", Settings(retail_min_qib=0).model_dump())
+    snap(con, .1, .1)
+    assert verdict(con)["headline"] == "Apply in Retail"
+
+
+def test_stale_data_gives_no_advice(con):
     good(con)
-    snap(con, 60, 9.9)
-    assert verdict(con)["verdict"] == "WAIT"
-    snap(con, 60, 30, minutes_old=200, ts=NOW + timedelta(seconds=1))
+    snap(con, 60, 30, minutes_old=200)
     assert verdict(con)["verdict"] == "NO DATA"
 
 
-def test_changing_the_rule_changes_the_verdict(con):
+# --- one big HNI bid at a time
+
+def other(con, symbol, end, qib=60, big=30, pct=40, **k):
+    con.issues.insert_one(dict(_id=symbol, name=f"{symbol.title()} Limited", start="2026-12-16", end=end, price_low=90, price_high=100, lot=150, **k))
+    good(con, pct, symbol)
+    con.snapshots.insert_one(dict(symbol=symbol, ts=NOW.isoformat(), qib=qib, hni=big, big_hni=big, small_hni=big, retail=3.0, total=5.0,
+                                  source_time=NOW.isoformat()))
+
+
+def test_hni_money_already_in_use_means_retail(con):
     good(con)
-    snap(con, 60, 9.9)
-    dbm.set_meta(con, "settings", Settings(trigger_big_hni=5).model_dump())
-    assert verdict(con)["verdict"] == "APPLY"
+    snap(con, 60, 30)
+    other(con, "FIRST", "2026-12-18", mine={"status": "applied", "category": "big_hni"})        # allotment is 21 Dec
+    v = verdict(con)
+    assert v["option"]["category"] == "retail" and "First until about Mon 21 Dec" in v["reasons"][0]
+    con.issues.update_one({"_id": "FIRST"}, {"$set": {"mine.status": "not_allotted"}})
+    assert verdict(con)["option"]["category"] == "big_hni"
+    con.issues.update_one({"_id": "FIRST"}, {"$set": {"mine": {"status": "applied", "category": "retail"}}})
+    assert verdict(con)["option"]["category"] == "big_hni"
+
+
+def test_same_day_the_better_one_gets_the_money(con):
+    good(con, 30)
+    snap(con, 60, 30)
+    other(con, "RIVAL", "2026-12-21", big=25, pct=50)
+    both = {i["_id"]: pipeline.assess(con, i)["decision"]["option"]["category"] for i in con.issues.find()}
+    assert both == {"CARLINDIA": "retail", "RIVAL": "big_hni"}
+    con.issues.update_one({"_id": "RIVAL"}, {"$set": {"mine": {"status": "skipped"}}})
+    assert verdict(con)["option"]["category"] == "big_hni"
+    con.issues.update_one({"_id": "RIVAL"}, {"$set": {"mine": None}})
+    dbm.set_meta(con, "settings", Settings(hni_slots=2).model_dump())
+    assert verdict(con)["option"]["category"] == "big_hni"
+
+
+def test_a_stronger_one_closing_tomorrow_is_mentioned(con):
+    good(con, 30)
+    snap(con, 60, 30)
+    other(con, "LATER", "2026-12-22", qib=2, big=2, pct=56)
+    v = verdict(con)
+    assert v["option"]["category"] == "big_hni" and "Later closes Tue 22 Dec" in v["reasons"][-1]
+
+
+def test_retail_bid_can_be_upgraded_when_the_rule_passes_later(con, ntfy):
+    good(con)
+    snap(con, 12, 8)
+    pipeline.demand_alerts(con)
+    assert con.alerts.find_one()["subject"].startswith("Apply in Retail")
+    con.issues.update_one({}, {"$set": {"mine": {"status": "applied", "category": "retail"}}})
+    snap(con, 45, 30, ts=NOW + timedelta(minutes=20))
+    pipeline.demand_alerts(con)
+    p = [j for m, _, j in ntfy if m == "POST"][-1]
+    assert "now passes" in p["title"] and p["message"].startswith("Cancel your retail bid first") and p["priority"] == 5
 
 
 def test_both_must_cross_and_each_email_goes_once(con, mailbox):
@@ -222,11 +264,11 @@ def test_both_must_cross_and_each_email_goes_once(con, mailbox):
     snap(con, 60, 5)
     pipeline.demand_alerts(con)
     assert kinds(con) == ["decision"] and len(mailbox) == 1
-    snap(con, 60, 11, ts=NOW + timedelta(minutes=1))
+    snap(con, 60, 21, ts=NOW + timedelta(minutes=1))
     pipeline.demand_alerts(con)
     pipeline.demand_alerts(con)
     assert kinds(con) == ["10x", "decision"] and len(mailbox) == 2
-    assert "crossed" in mailbox[1]["Subject"] and mailbox[0]["To"] == "b@example.com"
+    assert "now passes" in mailbox[1]["Subject"] and mailbox[0]["To"] == "b@example.com"
 
 
 def test_failed_email_is_kept_in_app_and_retried(con, mailbox, monkeypatch):
@@ -294,7 +336,6 @@ def step(con, t):
 
 def test_lifecycle_from_open_to_listed(con, at):
     good(con)
-    ai_on(con)
     snap(con, 60, 30)
     def go(day, h, m=0):
         t = datetime(2026, 12, day, h, m, tzinfo=IST)
@@ -327,91 +368,11 @@ def test_invalid_user_actions_are_refused():
             lifecycle.apply_user_action({}, *args, NOW)
 
 
-# --- reading documents: code checks the model
-
-RAW = dict(business="b", sector="s", issue_unit="million", fresh_issue_amount=2558, offer_for_sale_amount=None, fresh_issue_shares=None,
-           offer_for_sale_shares=23500000, financial_unit="lakh", years=["2024", "2025", "2026"], revenue=[10000.5, 12000, 99999],
-           profit_after_tax=[500, 700, 900], operating_cash_flow=[None, None, -50], debt_to_equity=.8, issue_pe=None,
-           latest_diluted_eps=3.2, peers=[dict(name="P", pe=30.5), dict(name="Q", pe=12)], use_of_proceeds="u",
-           litigation="none_or_minor", auditor_qualification=False, shareholder_quota=False, shareholder_quota_terms=None,
-           positives=[], risks=[])
-TEXT = "2,558 million; 23,500,000 shares; 10,000.50 12,000 500 700 900 (50) D/E 0.80 EPS 3.20 P/E 30.50"
-
-
-def test_invented_numbers_are_dropped_and_units_converted():
-    f = extract.normalise_rhp(RAW, TEXT, 72)
-    assert f["fresh_issue_cr"] == 255.8 and f["offer_for_sale_cr"] == 169.2
-    assert f["revenue_cr"] == [100.0, 120.0, None]          # 99999 is not in the document
-    assert f["operating_cash_flow_cr"][-1] == -.5
-    assert f["peers"][1]["pe"] is None and set(f["dropped"]) == {"revenue", "Q P/E"}
-    assert 0 <= scoring.fundamentals_score(f) <= 1
-
-
 def test_symbol_matching_prefers_names_over_the_model():
     c = [dict(_id="CARLINDIA", name="Carlsberg India Limited"), dict(_id="FIBE", name="Social Worth Technologies Limited")]
     assert pipeline.match_symbol(dict(name="Carlsberg", symbol="FIBE"), c) == "CARLINDIA"
     assert pipeline.match_symbol(dict(name="Fibe", symbol="FIBE"), c) == "FIBE"
     assert pipeline.match_symbol(dict(name="Fibe", symbol="MADEUP"), c) is None
-
-
-# --- AI providers
-
-def test_no_key_and_budget_are_reported(con, monkeypatch):
-    with pytest.raises(providers.Unavailable, match="switched off"):
-        providers.check_ready(con, "news")
-    ai_on(con)
-    with pytest.raises(providers.Unavailable, match="not set"):
-        providers.check_ready(con, "news")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
-    con.llm_calls.insert_one(dict(ts=NOW.isoformat(), usd=999))
-    with pytest.raises(providers.Unavailable, match="budget"):
-        providers.check_ready(con, "news")
-
-
-ROUTER = {"day": "2026-12-21", "models": [dict(id="x/cheap", name="Cheap", context=1, usd_in=1, usd_out=2, params=["temperature", "seed"], pdf=False)]}
-
-
-def test_openrouter_call_is_strict_cached_and_costed(con, monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
-    dbm.set_meta(con, "openrouter_models", ROUTER)
-    ai_on(con, models={"news": {"provider": "openrouter", "model": "x/cheap"}})
-    calls = []
-
-    def post(url, json=None, headers=None, timeout=None):
-        calls.append(json)
-        return httpx.Response(200, json={"usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": .002}, "choices": [
-            {"finish_reason": "stop", "message": {"content": '{"sentiment":"mixed","key_points":[],"serious_concern":null}'}}]})
-    monkeypatch.setattr(providers.httpx, "post", post)
-    for _ in range(2):
-        assert providers.ask(con, "news", extract.NewsFacts, "s", "t")["sentiment"] == "mixed"
-    assert len(calls) == 1 and providers.spent_this_month(con) == .002
-    b = calls[0]
-    assert b["temperature"] == 0 and b["provider"]["require_parameters"] and b["response_format"]["json_schema"]["strict"]
-    pdf = providers.openrouter_body(ROUTER["models"][0], "s", "t", [b"%PDF"], extract.AnchorFacts)
-    assert pdf["plugins"][0]["pdf"]["engine"] == "mistral-ocr"
-
-
-def test_bad_json_from_a_model_is_rejected_but_costed(con, monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
-    dbm.set_meta(con, "openrouter_models", ROUTER)
-    ai_on(con, models={"news": {"provider": "openrouter", "model": "x/cheap"}})
-    monkeypatch.setattr(providers.httpx, "post", lambda *a, **k: httpx.Response(200, json={
-        "usage": {"cost": .01}, "choices": [{"finish_reason": "stop", "message": {"content": '{"sentiment":"great"}'}}]}))
-    with pytest.raises(providers.Unavailable):
-        providers.ask(con, "news", extract.NewsFacts, "s", "t")
-    assert providers.spent_this_month(con) == .01
-
-
-def test_schemas_are_strict():
-    def walk(n):
-        if isinstance(n, dict):
-            if n.get("type") == "object":
-                assert n["additionalProperties"] is False and set(n["required"]) == set(n["properties"])
-            [walk(v) for v in n.values()]
-        elif isinstance(n, list):
-            [walk(v) for v in n]
-    for m in (extract.RhpRaw, extract.AnchorFacts, extract.VideoFacts, extract.NewsFacts):
-        walk(providers.strict_schema(m))
 
 
 # --- scheduling
@@ -422,7 +383,7 @@ def ok(con, job, minutes):
 
 
 def test_due_jobs_on_a_closing_afternoon(con):
-    assert {"discover", "watch", "gmp", "videos", "research"} <= set(pipeline.due_jobs(con))
+    assert {"discover", "watch", "gmp", "videos", "headlines"} <= set(pipeline.due_jobs(con))
     for j in pipeline.JOBS:
         ok(con, j, 1)
     assert pipeline.due_jobs(con) == []
@@ -439,7 +400,7 @@ def test_failed_job_backs_off_and_lock_prevents_overlap(con, monkeypatch):
 
 
 def test_bad_settings_are_refused():
-    for bad in ({"decision_time": "25:00"}, {"weights_final": {"gmp": 1}}, {"trigger_qib": 0}, {"models": {"rhp": {"model": "a b"}}}):
+    for bad in ({"decision_time": "25:00"}, {"trigger_qib": 0}, {"video_ai": "gpt"}, {"video_model": "a b"}, {"hni_slots": 0}):
         with pytest.raises(ValueError):
             Settings(**bad)
 
@@ -496,60 +457,6 @@ def test_odds_are_hidden_until_the_last_day(con, at):
     assert not pipeline.assess(con, con.issues.find_one())["show_odds"]
 
 
-# --- without AI: his view and demand decide
-
-def test_default_is_no_ai_and_no_model_can_be_called(con, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
-    monkeypatch.setattr(providers, "_anthropic", lambda *a: pytest.fail("a model was called"))
-    monkeypatch.setattr(pipeline.nse, "nifty_mood", lambda: {"pct_30d": 1})
-    monkeypatch.setattr(pipeline.web, "headlines", lambda *a: [dict(title="t", link="https://x", date="")])
-    monkeypatch.setattr(pipeline.youtube, "recent_videos", lambda c: [dict(
-        video_id="abcdefghijk", title="Carlsberg India IPO Date, Price", published="2026-12-16T13:45:06+00:00")])
-    monkeypatch.setattr(pipeline.youtube, "transcript", lambda v: youtube.parse_captions((F / "captions.json3").read_text()))
-    assert "1 matched" in pipeline.update_videos(con)
-    assert pipeline.research(con) == "headlines for 1 IPOs"
-    a = pipeline.assess(con, con.issues.find_one())
-    assert a["card"] is None and a["video"]["moments"] and a["video"]["stance"] is None and a["headlines"]
-    assert con.llm_calls.count_documents({}) == 0
-
-
-def test_just_over_10x_is_apply_with_a_warning_not_a_skip(con, monkeypatch):
-    monkeypatch.setattr(pipeline.backtest, "calibration", lambda d: {"coef": [-8, 0, 0, 0], "p5_gain": -15})
-    snap(con, 10.5, 10.5)
-    v = verdict(con)
-    assert v["verdict"] == "APPLY" and v["option"]["category"] == "big_hni"
-    assert any("Warning" in r for r in v["reasons"])
-
-
-@pytest.mark.parametrize("stance,expected", [("negative", "SKIP"), ("cautious", "APPLY"), ("positive", "APPLY"), (None, "APPLY")])
-def test_his_view_counts(con, stance, expected):
-    add_video(con)
-    snap(con, 60, 30)
-    con.issues.update_one({}, {"$set": {"view": {"stance": stance, "video_id": None}}})
-    v = verdict(con)
-    assert v["verdict"] == expected
-    if stance is None:
-        assert "has a video" in " ".join(v["reasons"])
-
-
-def test_demand_still_needed_when_he_is_positive(con):
-    add_video(con)
-    snap(con, 60, 5)
-    con.issues.update_one({}, {"$set": {"view": {"stance": "strong_positive"}}})
-    assert verdict(con)["verdict"] == "WAIT"
-
-
-def test_your_view_beats_the_ai(con):
-    add_video(con)
-    ai_on(con)
-    con.videos.update_one({}, {"$set": {"views": [dict(symbol="CARLINDIA", name="Carlsberg", stance="positive", rank=None, ranked_out_of=None,
-                                                         summary="s", his_positives=[], his_risks=[])]}})
-    i = con.issues.find_one()
-    assert pipeline.best_video(con, i, True)["source"] == "ai"
-    v = pipeline.best_video(con, i | {"view": {"stance": "negative"}}, True)
-    assert (v["stance"], v["source"]) == ("negative", "you")
-
-
 def test_email_goes_out_before_opening_when_his_video_is_up(con, mailbox, at):
     t = datetime(2026, 12, 16, 19, 30, tzinfo=IST)
     at(t)
@@ -596,14 +503,15 @@ def test_a_later_overview_does_not_replace_his_review(con):
     con.videos.insert_one(dict(_id="shortclip01", title="Carlsberg IPO in 2 minutes", published="2026-12-18T10:00:00+00:00", status="fetched",
                                tries=0, views=[], segments=[[0, "x"]], matched=["CARLINDIA"], moments=[]))
     i = con.issues.find_one()
-    assert pipeline.best_video(con, i, False)["id"] == "abcdefghijk"
-    assert pipeline.best_video(con, i | {"view": {"video_id": "shortclip01"}}, False)["id"] == "shortclip01"
+    assert pipeline.best_video(con, i)["id"] == "abcdefghijk"
+    assert pipeline.best_video(con, i | {"view": {"video_id": "shortclip01"}})["id"] == "shortclip01"
 
 
 # --- phone alerts
 
 def test_apply_alert_on_the_phone(con, ntfy):
     add_video(con)
+    good(con)
     snap(con, 60, 30)
     con.issues.update_one({}, {"$set": {"mine": None}})
     pipeline.demand_alerts(con)
@@ -720,7 +628,7 @@ def test_everything_needs_the_password(con, client, monkeypatch):
     from ipo_tracker import api
     for r in api.app.routes:
         for m in getattr(r, "methods", None) or []:
-            path = r.path.format(symbol="X", alert_id="X", name="watch") if "{" in r.path else r.path
+            path = r.path.format(symbol="X", alert_id="X", name="watch", video_id="X") if "{" in r.path else r.path
             if path not in auth.OPEN_PATHS and m != "HEAD":
                 assert client.request(m, path, headers={"X-IPO": "1"}).status_code == 401, (m, path)
     assert client.get("/api/session").json() == {"signed_in": False, "password": True}
@@ -804,11 +712,12 @@ def test_nightly_update_adds_up_overlapping_money_and_flags_strong_ones(con, ntf
     night(con, at, monkeypatch)
     con.issues.insert_one(dict(_id="ANJALI", name="Anjali Labtech Limited", start="2026-12-18", end="2026-12-22", price_low=512, price_high=539, lot=27))
     con.videos.update_one({}, {"$push": {"matched": "ANJALI"}})
-    con.snapshots.insert_one(dict(symbol="ANJALI", ts=NIGHT.isoformat(), source_time=NIGHT.isoformat(), qib=14, big_hni=12, small_hni=1, retail=1, hni=1, total=1))
+    good(con, 56, "ANJALI")
+    con.snapshots.insert_one(dict(symbol="ANJALI", ts=NIGHT.isoformat(), source_time=NIGHT.isoformat(), qib=24, big_hni=22, small_hni=1, retail=1, hni=1, total=1))
     pipeline.digest(con)
     p = [j for m, _, j in ntfy if m == "POST"][-1]
-    assert p["title"] == "Already past your rule: Anjali Labtech" and p["priority"] == 4
-    assert "can't be withdrawn" in p["message"] and "These overlap, so applying to all needs ₹20.2 lakh." in p["message"]
+    assert p["title"] == "Passes your big HNI rule: Anjali Labtech" and p["priority"] == 4
+    assert "can't be withdrawn" in p["message"] and "you have money for one at a time. By grey market price, Anjali Labtech is ahead." in p["message"]
     assert len(p["message"]) < 1500
 
 
@@ -837,6 +746,130 @@ def test_nightly_update_timing(con, at, monkeypatch):
 def test_strong_demand_before_the_last_day_offers_to_apply_early(con, at):
     t = datetime(2026, 12, 18, 12, 0, tzinfo=IST)
     at(t)
-    snap(con, 14, 12, ts=t)
+    con.gmp.insert_one(dict(symbol="CARLINDIA", ts=t.isoformat(), premium=1, pct=40, source_updated=""))
+    snap(con, 24, 22, ts=t)
     st, n = step(con, t)
     assert st == "open" and n["owner"] == "you" and "applied" in n["buttons"] and "can't be withdrawn" in n["text"]
+
+
+# --- AI: only for understanding the video
+
+REPLY = json.dumps({"ipos": [dict(name="Carlsberg India", symbol="CARLINDIA", rank=None, ranked_out_of=None, stance="cautious",
+                                  his_positives=["Priced below peers"], his_risks=["Royalty may rise"], summary="He likes it but worries about royalty.")]})
+
+
+@pytest.fixture
+def ai(con, monkeypatch):
+    calls = []
+
+    def post(url, headers=None, json=None, timeout=None):
+        calls.append((url, json))
+        if "googleapis" in url:
+            if ai_state.get("gemini_down"):
+                return httpx.Response(429, json=[{"error": {"message": "quota"}}])
+            return httpx.Response(200, json={"status": "completed", "steps": [{"type": "thought"}, {"type": "model_output", "content": [{"type": "text", "text": REPLY}]}]})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": ai_state.get("groq", REPLY)}}]})
+    ai_state = {}
+    monkeypatch.setattr(video_ai.httpx, "post", post)
+    calls_and_state = type("AI", (), {"calls": calls, "state": ai_state})
+    return calls_and_state
+
+
+def collect(con, monkeypatch, captions=True):
+    monkeypatch.setattr(pipeline.youtube, "recent_videos", lambda c: [dict(
+        video_id="abcdefghijk", title="Carlsberg India IPO Date, Price", published="2026-12-16T13:45:06+00:00")])
+
+    def transcript(v):
+        if not captions:
+            raise http.SourceError("bot check")
+        return youtube.parse_captions((F / "captions.json3").read_text())
+    monkeypatch.setattr(pipeline.youtube, "transcript", transcript)
+    return pipeline.update_videos(con)
+
+
+def test_without_a_key_nothing_is_sent_to_any_ai(con, ai, monkeypatch):
+    assert "1 matched" in collect(con, monkeypatch)
+    v = pipeline.assess(con, con.issues.find_one())["video"]
+    assert not ai.calls and v["moments"] and v["stance"] is None
+
+
+def test_gemini_hears_the_video_even_without_captions(con, ai, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    assert "1 read by AI" in collect(con, monkeypatch, captions=False)
+    url, body = ai.calls[0]
+    assert body["input"][0]["uri"].endswith("v=abcdefghijk") and body["input"][0]["processing"]["content_layers"] == ["audio"]
+    assert body["store"] is False and "g" not in json.dumps(body["input"][0]).split("key")
+    v = pipeline.assess(con, con.issues.find_one())["video"]
+    assert (v["stance"], v["source"]) == ("cautious", "ai") and "royalty" in v["summary"]
+    collect(con, monkeypatch, captions=False)
+    assert len(ai.calls) == 1                                   # read once
+
+
+def test_groq_reads_captions_and_backs_up_gemini(con, ai, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    collect(con, monkeypatch)
+    url, body = ai.calls[0]
+    assert "groq" in url and body["temperature"] == 0 and body["response_format"]["json_schema"]["strict"]
+    assert len(body["messages"][1]["content"]) < video_ai.CAPTION_CHARS + 1500
+    con.videos.delete_many({})
+    con.llm_calls.delete_many({})
+    ai.calls.clear()
+    ai.state["gemini_down"] = True
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    assert "1 read by AI" in collect(con, monkeypatch)
+    assert [("googleapis" in u) for u, _ in ai.calls] == [True, False]
+
+
+def test_groq_alone_says_why_it_cannot_help_without_captions(con, ai, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    assert "no captions" in collect(con, monkeypatch, captions=False) and not ai.calls
+
+
+def test_bad_ai_replies_are_rejected_and_paid_models_need_choosing(con, ai, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    assert video_ai.chain(Settings()) == ["groq"] and video_ai.chain(Settings(video_ai="off")) == []
+    ai.state["groq"] = '{"ipos":[{"name":"x","stance":"buy now"}]}'
+    assert "unusable reply" in collect(con, monkeypatch)
+    assert pipeline.assess(con, con.issues.find_one())["video"]["stance"] is None
+
+
+@pytest.mark.parametrize("stance,source,expected", [("negative", "ai", "SKIP"), ("cautious", "ai", "APPLY"), ("positive", "you", "APPLY")])
+def test_his_view_can_stop_a_bid_but_never_start_one(con, stance, source, expected):
+    add_video(con)
+    con.videos.update_one({}, {"$set": {"views": [dict(json.loads(REPLY)["ipos"][0], stance="negative" if source == "you" else stance)]}})
+    if source == "you":
+        con.issues.update_one({}, {"$set": {"view": {"stance": stance}}})           # yours beats the AI's
+    good(con)
+    snap(con, 60, 30)
+    assert verdict(con)["verdict"] == expected
+    con.snapshots.delete_many({})
+    con.gmp.delete_many({})
+    snap(con, 1, 1)
+    assert verdict(con)["verdict"] == "SKIP"
+
+
+def test_long_captions_are_cut_around_the_key_moments():
+    seg = [[t * 15, f"part {t} " + "x" * 300] for t in range(100)]
+    out = video_ai.condense(seg, [{"t": 900}], 3000)
+    assert len(out) <= 3100 and "part 0 " in out and "part 60 " in out and out.index("part 0 ") < out.index("part 60 ")
+
+
+def test_schema_is_strict():
+    def walk(n):
+        if isinstance(n, dict):
+            if n.get("type") == "object":
+                assert n["additionalProperties"] is False and set(n["required"]) == set(n["properties"])
+            [walk(v) for v in n.values()]
+        elif isinstance(n, list):
+            [walk(v) for v in n]
+    walk(video_ai.strict_schema(video_ai.VideoFacts))
+
+
+def test_api_can_reread_a_video(con, client, ai, monkeypatch):
+    add_video(con)
+    h = {"X-IPO": "1"}
+    assert client.post("/api/videos/abcdefghijk/reread", headers=h).json() == {"ok": False, "message": "No AI key is set"}
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    assert "cautious" in client.post("/api/videos/abcdefghijk/reread", headers=h).json()["message"]
+    assert client.get("/api/issues").json()["issues"][0]["video"]["source"] == "ai"

@@ -10,9 +10,6 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, field_validator
 
 IST = ZoneInfo("Asia/Kolkata")
-TASKS = ("rhp", "anchors", "video", "news")
-Task = Literal["rhp", "anchors", "video", "news"]
-
 
 def now() -> datetime:
     return datetime.now(IST)
@@ -40,54 +37,28 @@ def secret(name: str) -> str | None:
     return (os.environ.get(name) or "").strip() or None
 
 
-class ModelChoice(BaseModel):
-    provider: Literal["anthropic", "openrouter"] = "anthropic"
-    model: str = Field("claude-opus-5-5", pattern=r"^[~\w./:-]{3,120}$")
-
-
-Weight = Field(ge=0, le=100)
-
-
 class Settings(BaseModel):
-    """Every rule the app applies. Changing one changes decisions, never how facts are read."""
+    """Every rule the app applies."""
     youtube_channel_id: str = Field("UCWHCXSKASuSzao_pplQ7SPw", pattern=r"^UC[\w-]{22}$")      # Anant Ladha
-    ai_enabled: bool = False        # off: your demand rule and his view decide, and no model is ever called
-    models: dict[Task, ModelChoice] = Field(default_factory=lambda: {t: ModelChoice() for t in TASKS})
-    monthly_llm_budget_usd: float = Field(25, ge=0, le=1000)
-    trigger_qib: float = Field(10, gt=0)
-    trigger_big_hni: float = Field(10, gt=0)
-    min_expected_gain_pct: float = 5
-    min_score: float = Field(55, ge=0, le=100)
+    # Big HNI needs all three. Otherwise retail, if demand or the grey market is at least decent. Otherwise skip.
+    trigger_qib: float = Field(20, gt=0)
+    trigger_big_hni: float = Field(20, gt=0)
+    trigger_gmp: float = Field(25, ge=-50, le=300)          # grey market premium, %
+    retail_min_qib: float = Field(5, ge=0)                  # 0 means retail for everything
+    hni_slots: int = Field(1, ge=1, le=10)                  # big HNI bids you have money for at one time
     tax_pct: float = Field(20.8, ge=0, le=60)
-    bad_listing_pct: float = Field(-15, le=0)      # worst case, until the backtest supplies one
+    bad_listing_pct: float = Field(-15, le=0)               # worst case, until the backtest supplies one
     decision_time: str = "14:30"
     bank_cutoff: str = "16:00"
     digest_on: bool = True          # nightly update on IPOs Anant Ladha has covered
     digest_time: str = "22:00"
-    weights_research: dict[str, float] = {"gmp": 25, "anchor": 20, "valuation": 15, "fundamentals": 15, "video": 15, "mood": 10}
-    weights_final: dict[str, float] = {"gmp": 15, "anchor": 10, "valuation": 5, "fundamentals": 5, "video": 10, "mood": 5,
-                                       "qib": 30, "big_hni": 15, "retail": 5}
+    video_ai: Literal["auto", "off", "gemini", "groq", "anthropic", "openrouter"] = "auto"     # auto: free ones with a key
+    video_model: str | None = Field(None, pattern=r"^[~\w./:-]{3,120}$")                       # None: the provider's default
+    monthly_llm_budget_usd: float = Field(10, ge=0, le=1000)
 
     @field_validator("decision_time", "bank_cutoff", "digest_time")
     @classmethod
     def _time(cls, v: str) -> str:
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
             raise ValueError("use 24-hour HH:MM")
-        return v
-
-    @field_validator("models")
-    @classmethod
-    def _models(cls, v: dict) -> dict:
-        return {t: v.get(t) or ModelChoice() for t in TASKS}
-
-    @field_validator("weights_research", "weights_final")
-    @classmethod
-    def _weights(cls, v: dict, info) -> dict:
-        want = {"gmp", "anchor", "valuation", "fundamentals", "video", "mood"}
-        if info.field_name == "weights_final":
-            want |= {"qib", "big_hni", "retail"}
-        if set(v) != want:
-            raise ValueError(f"needs exactly these weights: {', '.join(sorted(want))}")
-        if any(x < 0 for x in v.values()) or sum(v.values()) <= 0:
-            raise ValueError("weights must be zero or more, and not all zero")
         return v

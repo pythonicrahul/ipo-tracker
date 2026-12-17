@@ -4,7 +4,6 @@ from __future__ import annotations
 import csv
 import io
 import re
-import zipfile
 from datetime import date, datetime
 
 from ..config import IST, nse_date
@@ -96,26 +95,6 @@ def trading_holidays() -> list[str]:
     return [d.isoformat() for r in rows if (d := nse_date(r.get("tradingDate")))]
 
 
-def nifty_mood() -> dict:
-    for r in _json("allIndices")["data"]:
-        if r["index"] == "NIFTY 50":
-            return {"last": r["last"], "pct_30d": float(r["perChange30d"]),
-                    "pct_1w": round((r["last"] / r["oneWeekAgoVal"] - 1) * 100, 2)}
-    raise SourceError("NIFTY 50 missing from allIndices")
-
-
-def pdfs_from_zip(url: str) -> dict[str, bytes]:
-    """Read PDFs in memory; nothing from the archive is written using its own file names."""
-    r = get(url, headers=HDR)
-    out = {}
-    try:
-        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-            for i in z.infolist():
-                if i.filename.lower().endswith(".pdf") and i.file_size < 80_000_000:
-                    out[i.filename.rsplit("/", 1)[-1]] = z.read(i)
-    except zipfile.BadZipFile as e:
-        raise SourceError("NSE document is not a valid zip") from e
-    return out
 
 
 def daily_prices(day: date) -> dict[str, tuple[float, float]] | None:

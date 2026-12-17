@@ -1,4 +1,4 @@
-"""Grey market premium (ipowatch.in), SEBI RHP lookup, and Google News headlines."""
+"""Grey market premium (ipowatch.in) and Google News headlines."""
 from __future__ import annotations
 
 import re
@@ -10,7 +10,6 @@ from bs4 import BeautifulSoup
 from .http import SourceError, get
 
 GMP_URL = "https://ipowatch.in/ipo-grey-market-premium-latest-ipo-gmp/"
-SEBI_URL = "https://www.sebi.gov.in/sebiweb/home/HomeAction.do?doListing=yes&sid=3&ssid=15&smid=11"
 _NOISE = {"limited", "ltd", "india", "ipo", "the", "private", "pvt", "and", "company", "co"}
 
 
@@ -86,14 +85,6 @@ def gmp() -> list[dict]:
         raise SourceError("GMP table not found; the page layout may have changed")
     return rows
 
-
-def sebi_rhp_page(name: str) -> str | None:
-    """Link to the company's RHP page on SEBI, for the email."""
-    html = get(SEBI_URL).text
-    for url, title in re.findall(r'href="(https://www\.sebi\.gov\.in/filings/[^"]+)"[^>]*?title="([^"<]+)', html):
-        if "RHP" in title and same_company(unescape(title).split(" - ")[0], name):
-            return url
-    return None
 
 
 def headlines(name: str, limit: int = 20) -> list[dict]:

@@ -7,17 +7,14 @@ from datetime import date, datetime, timedelta
 
 from pymongo import DESCENDING
 
-from . import alerts, allotment, backtest, lifecycle, phone, scoring
-from .analysis import extract
+from . import alerts, allotment, backtest, lifecycle, phone, video_ai
 from .config import IST, Settings, hhmm, now
 from .db import get_fact, get_meta, get_settings, latest_snapshot, put_fact, set_meta
-from .llm.providers import Unavailable, check_ready, spent_this_month
 from .sources import nse, web, youtube
-from .sources.http import SourceError, get
+from .sources.http import SourceError
 
 log = logging.getLogger(__name__)
-PROBLEMS = (SourceError, Unavailable)
-MAX_TRIES = 4
+MAX_TRIES = 8             # hourly attempts by AI on one video
 CAPTION_TRIES = 6       # hourly; captions can take a while, and YouTube refuses them to some servers
 
 
@@ -53,7 +50,7 @@ def discover(db) -> str:
     new = [i["symbol"] for i in found if i["symbol"] not in known]
     if new:     # a video may have covered this IPO before NSE listed it: read unmatched videos again
         db.videos.update_many({"published": {"$gte": (now() - timedelta(days=10)).isoformat()}, "views.symbol": None,
-                               "status": "done"}, {"$set": {"status": "fetched"}})
+                               "status": "done"}, {"$set": {"status": "new"}})
     return f"{len(found)} mainboard IPOs, {len(new)} new"
 
 
@@ -105,110 +102,44 @@ def update_videos(db) -> str:
             why = str(e)
             db.videos.update_one({"_id": v["_id"]}, {"$inc": {"caption_tries": 1}})
             continue
-        db.videos.update_one({"_id": v["_id"]}, {"$set": {"segments": seg, "moments": youtube.key_moments(seg), "status": "fetched"}})
+        db.videos.update_one({"_id": v["_id"]}, {"$set": {"segments": seg, "moments": youtube.key_moments(seg)}})
         captions += 1
     total = db.videos.count_documents({"published": {"$gte": cutoff}})
     matched = db.videos.count_documents({"published": {"$gte": cutoff}, "matched": {"$ne": []}})
     summary = f"{total} IPO videos this week, {matched} matched to a tracked IPO" + (f"; captions pending: {why}" if why else "")
-    if not cfg.ai_enabled:
+    if not video_ai.is_on(cfg):
         return summary
     done, why = 0, ""
-    for v in db.videos.find({"status": "fetched", "published": {"$gte": cutoff}}):
+    for v in db.videos.find({"status": {"$ne": "done"}, "published": {"$gte": cutoff}}):
         if v["tries"] >= MAX_TRIES:
             continue
-        before = spent_this_month(db)
         try:
-            facts = extract.video(db, v["title"], " ".join(t for _, t in v["segments"]), candidates)
-        except PROBLEMS as e:
+            facts = video_ai.understand(db, v, candidates)
+        except video_ai.Unavailable as e:
             why = str(e)
-            if spent_this_month(db) > before:      # cap only attempts that cost money
-                db.videos.update_one({"_id": v["_id"]}, {"$inc": {"tries": 1}})
+            db.videos.update_one({"_id": v["_id"]}, {"$inc": {"tries": 1}})
             continue
         views = [view | {"symbol": match_symbol(view, candidates)} for view in facts["ipos"]]
-        db.videos.update_one({"_id": v["_id"]}, {"$set": {"views": views, "status": "done", "tries": 0}})
+        db.videos.update_one({"_id": v["_id"]}, {"$set": {"views": views, "read_by": facts["model"], "status": "done", "tries": 0}})
         done += 1
-    waiting = db.videos.count_documents({"status": "fetched", "published": {"$gte": cutoff}})
-    return f"{summary}; {done} read by AI" + (f", {waiting} waiting: {why}" if waiting else "")
+    waiting = db.videos.count_documents({"status": {"$ne": "done"}, "published": {"$gte": cutoff}})
+    return f"{summary}; {done} read by AI" + (f", {waiting} waiting: {why}" if waiting and why else "")
 
 
-def _once(db, task: str, symbol: str, kind: str, fn) -> str | None:
-    """Run an extraction unless we already have it. Returns the reason if it is still missing."""
-    if get_fact(db, symbol, kind):
-        return None
-    state = get_fact(db, symbol, kind + "_tries") or {"n": 0, "why": ""}
-    if state["n"] >= MAX_TRIES:
-        return state["why"]
-    before, failed = spent_this_month(db), 0
-    try:
-        check_ready(db, task)
-        put_fact(db, symbol, kind, fn())
-        return None
-    except PROBLEMS as e:
-        why = str(e)
-    except Exception as e:                                  # malformed PDF and the like
-        log.exception("%s %s", symbol, kind)
-        why, failed = f"could not read it ({type(e).__name__})", 1
-    put_fact(db, symbol, kind + "_tries", {"n": state["n"] + max(failed, int(spent_this_month(db) > before)), "why": why})
-    return why
-
-
-def _rhp_pdf(i: dict) -> bytes:
-    url = (i.get("urls") or {}).get("rhp")
-    if url:
-        try:
-            pdfs = nse.pdfs_from_zip(url)
-            named = [b for n, b in pdfs.items() if re.search(r"RED.?HERRING|RHP|PROSPECTUS", n, re.I) and "GID" not in n.upper()]
-            if pdfs:
-                return max(named or pdfs.values(), key=len)
-        except SourceError as e:
-            log.info("NSE RHP failed, trying SEBI: %s", e)
-    page = web.sebi_rhp_page(i["name"])
-    m = page and re.search(r"https://www\.sebi\.gov\.in/sebi_data/attachdocs/[^'\"&\s]+\.pdf", get(page).text)
-    if not m:
-        raise SourceError("RHP not published yet")
-    return get(m.group()).content
-
-
-def research(db) -> str:
-    today = now().date()
-    try:
-        set_meta(db, "nifty", nse.nifty_mood())
-    except SourceError as e:
-        log.warning("nifty: %s", e)
-    missing, n, ai = 0, 0, get_settings(db).ai_enabled
+def update_headlines(db) -> str:
+    today, n, failed = now().date(), 0, 0
     for i in live_issues(db):
-        wait = (date.fromisoformat(i["start"]) - today).days
-        if wait > 4 or (i.get("mine") or {}).get("status") == "skipped":
+        if (date.fromisoformat(i["start"]) - today).days > 4 or (get_fact(db, i["_id"], "headlines") or {}).get("day") == today.isoformat():
             continue
-        if not ai:          # just collect headlines to show; nothing is interpreted
-            if (get_fact(db, i["_id"], "headlines") or {}).get("day") != today.isoformat():
-                try:
-                    items = web.headlines(i["name"], 6)
-                    put_fact(db, i["_id"], "headlines", {"day": today.isoformat(), "links": [
-                        {"title": x["title"], "link": x["link"]} for x in items if x["link"].startswith("https://")]})
-                except SourceError:
-                    missing += 1
-            n += 1
+        try:
+            items = web.headlines(i["name"], 6)
+        except SourceError:
+            failed += 1
             continue
-        sym, name, anchor_url, n = i["_id"], i["name"], (i.get("urls") or {}).get("anchor"), n + 1
-        gaps = {"RHP": _once(db, "rhp", sym, "rhp", lambda: extract.rhp(db, sym, name, i["price_high"], _rhp_pdf(i)))}
-        if anchor_url and wait <= 1:
-            gaps["Anchor list"] = _once(db, "anchors", sym, "anchor", lambda: extract.anchors(db, sym, name, nse.pdfs_from_zip(anchor_url)))
-        elif not get_fact(db, sym, "anchor"):
-            gaps["Anchor list"] = "not published yet"
-
-        def read_news():
-            items = web.headlines(name)
-            if not items:
-                raise SourceError("no recent headlines")
-            return extract.news(db, sym, name, items) | {"links": [{"title": x["title"], "link": x["link"]} for x in items[:5]]}
-        gaps["News"] = _once(db, "news", sym, f"news:{today.isoformat()}", read_news)
-        gaps = {k: v for k, v in gaps.items() if v}
-        db.issues.update_one({"_id": sym}, {"$set": {"gaps": gaps}})
-        missing += len(gaps)
-    if not ai:
-        return f"headlines for {n} IPOs" + (f", {missing} failed" if missing else "")
-    return f"{n} IPOs researched" + (f", {missing} documents still missing" if missing else "")
+        put_fact(db, i["_id"], "headlines", {"day": today.isoformat(), "links": [
+            {"title": x["title"], "link": x["link"]} for x in items if x["link"].startswith("https://")]})
+        n += 1
+    return f"headlines for {n} IPOs" + (f", {failed} failed" if failed else "")
 
 
 def watch(db) -> str:
@@ -231,7 +162,7 @@ def watch(db) -> str:
 
 # ---------- judging ----------
 
-def best_video(db, i: dict, ai: bool) -> dict | None:
+def best_video(db, i: dict) -> dict | None:
     """The one you picked, else his newest video that gives an opinion, else his newest on this IPO.
 
     He also posts short overviews without any view; those must not replace a real review.
@@ -240,92 +171,120 @@ def best_video(db, i: dict, ai: bool) -> dict | None:
     if yours.get("video_id"):
         v = db.videos.find_one({"_id": yours["video_id"]})
     else:
-        found = list(db.videos.find({"$or": [{"matched": sym}] + ([{"views.symbol": sym}] if ai else [])}).sort("published", DESCENDING))
-        opinion = [x for x in found if any(m["label"] in ("His advice", "Listing gain talk") for m in x.get("moments") or [])]
+        found = list(db.videos.find({"$or": [{"matched": sym}, {"views.symbol": sym}]}).sort("published", DESCENDING))
+        opinion = [x for x in found if any(w["symbol"] == sym and w["stance"] != "neutral" for w in x.get("views") or []) or any(m["label"] in ("His advice", "Listing gain talk") for m in x.get("moments") or [])]
         v = (opinion or found or [None])[0]
     if not v:
         return None
-    read = next((x for x in v.get("views") or [] if x["symbol"] == sym), None) if ai else None
+    read = next((x for x in v.get("views") or [] if x["symbol"] == sym), None)
     out = dict(id=v["_id"], url=f"https://www.youtube.com/watch?v={v['_id']}", title=v["title"], published=v["published"],
                several=len(v.get("matched") or []) > 1 or bool(re.search(r"\bvs\b|ranking", v["title"], re.I)),
                moments=[m | {"url": f"https://www.youtube.com/watch?v={v['_id']}&t={m['t']}s"} for m in v.get("moments") or []],
                captions=bool(v.get("segments")), stance=None, source=None, rank=None, ranked_out_of=None, summary=None, his_positives=[], his_risks=[])
     if read:
-        out |= {k: read[k] for k in ("stance", "rank", "ranked_out_of", "summary", "his_positives", "his_risks")} | {"source": "ai"}
+        out |= {k: read[k] for k in ("stance", "rank", "ranked_out_of", "summary", "his_positives", "his_risks")} | {"source": "ai", "model": v.get("read_by")}
     if yours.get("stance"):
         out |= {"stance": yours["stance"], "source": "you"}
     return out
 
 
-def recent_listing_gain(db) -> float | None:
-    since = (now().date() - timedelta(days=60)).isoformat()
-    g = [(h["list_open"] / h["issue_price"] - 1) * 100 for h in db.history.find(
-        {"list_open": {"$gt": 0}, "issue_price": {"$gt": 0}, "listing_date": {"$gte": since}}).sort("listing_date", -1).limit(10)]
-    return sum(g) / len(g) if len(g) >= 3 else None
+def fresh_gmp(db, symbol: str) -> dict | None:
+    q = db.gmp.find_one({"symbol": symbol}, {"_id": 0}, sort=[("ts", DESCENDING)])
+    return q if q and q["ts"] >= (now() - timedelta(days=2)).isoformat() else None
+
+
+def big_hni_checks(snap: dict | None, gmp: dict | None, cfg: Settings) -> list[dict]:
+    """The three things a big HNI bid needs."""
+    s = snap or {}
+    rows = (("QIB", s.get("qib"), cfg.trigger_qib, "x"), ("Big HNI", s.get("big_hni"), cfg.trigger_big_hni, "x"),
+            ("Grey market", gmp and gmp["pct"], cfg.trigger_gmp, "%"))
+    return [dict(name=n, value=v, need=need, unit=u, ok=v is not None and v >= need) for n, v, need, u in rows]
+
+
+def crossed(snap: dict | None, gmp: dict | None, cfg: Settings) -> bool:
+    return all(c["ok"] for c in big_hni_checks(snap, gmp, cfg))
+
+
+def hni_money(db, i: dict, snap: dict | None, gmp: dict | None, cfg: Settings) -> dict:
+    """You can fund only so many big HNI bids at once. {free, why, note}.
+
+    Money is blocked until allotment, or until listing if you got shares. Among IPOs closing the same day that
+    all qualify, the one worth most on average gets the money."""
+    end, held, rivals, note = i["end"], [], [], None
+    unblocked = add_trading_days(db, date.fromisoformat(end), 1).isoformat()
+    short = lambda j: j["name"].removesuffix(" Limited")
+    worth = lambda j, s, g: allotment.evaluate("big_hni", s["big_hni"], j["price_high"], j["lot"], g["pct"], cfg.tax_pct, 0).expected_profit
+    passes = crossed(snap, gmp, cfg) and i.get("lot") and i["price_high"]
+    for j in db.issues.find({"_id": {"$ne": i["_id"]}, "end": {"$gte": (date.fromisoformat(end) - timedelta(days=12)).isoformat()}}).sort("_id", 1):
+        mine = j.get("mine") or {}
+        if mine.get("category") == "big_hni" and mine.get("status") in ("applied", "allotted"):
+            until = add_trading_days(db, date.fromisoformat(j["end"]), 1 if mine["status"] == "applied" else 3).isoformat()
+            if until >= end:
+                held.append((j, until))
+            continue
+        if mine or (j.get("view") or {}).get("stance") == "negative" or j["end"] < end or j["end"] > unblocked:
+            continue
+        js, jg = latest_snapshot(db, j["_id"]), fresh_gmp(db, j["_id"])
+        if j["end"] == end and passes and crossed(js, jg, cfg) and j.get("lot") and j["price_high"]:
+            rivals.append((worth(j, js, jg), j))
+        elif j["end"] > end and jg and gmp and jg["pct"] > gmp["pct"]:
+            note = (f"{short(j)} closes {lifecycle.day(j['end'])} with a higher grey market price ({jg['pct']:+.0f}%). "
+                    "Money used here will not be back in time for it")
+    if len(held) >= cfg.hni_slots:
+        j, until = held[0]
+        return dict(free=False, why=f"Your big HNI money is in {short(j)} until about {lifecycle.day(until)}", note=None)
+    if passes:
+        better = sorted((x for x in rivals if (x[0], x[1]["_id"]) > (worth(i, snap, gmp), i["_id"])), key=lambda x: -x[0])
+        if len(better) >= cfg.hni_slots - len(held):
+            return dict(free=False, why=f"{short(better[0][1])} closes the same day and is the better use of your big HNI money", note=None)
+    return dict(free=True, why=None, note=note)
 
 
 def assess(db, i: dict, which: str | None = None) -> dict:
-    """Everything the UI and emails show. Same stored data and clock in, same answer out."""
-    cfg, sym, price, at = get_settings(db), i["_id"], i["price_high"], now()
-    ai = cfg.ai_enabled
+    """Everything the UI and alerts show. Same stored data and clock in, same answer out."""
+    cfg, sym, price, lot, at = get_settings(db), i["_id"], i["price_high"], i.get("lot"), now()
     which = which or ("final" if i["start"] <= at.date().isoformat() else "research")
-    rhp, anchor = (get_fact(db, sym, "rhp"), get_fact(db, sym, "anchor")) if ai else (None, None)
-    video = best_video(db, i, ai)
-    n = db.facts.find_one({"symbol": sym, "kind": {"$regex": r"^news:[\d-]+$"}}, sort=[("kind", DESCENDING)])
-    news = n["body"] if n and ai else None
-    headlines = (news or get_fact(db, sym, "headlines") or {}).get("links", [])
-    quotes = list(db.gmp.find({"symbol": sym}, {"_id": 0}).sort("ts", -1).limit(200))
-    gmp = quotes[0] if quotes and quotes[0]["ts"] >= (at - timedelta(days=2)).isoformat() else None
-    older = next((q for q in quotes if gmp and q["ts"] <= (at - timedelta(hours=20)).isoformat()), None)
-    snap = latest_snapshot(db, sym)
-    parts = dict(gmp=scoring.gmp_score(gmp and gmp["pct"], older and older["pct"]), anchor=scoring.anchor_score(anchor),
-                 valuation=scoring.valuation_score(rhp, price), fundamentals=scoring.fundamentals_score(rhp),
-                 video=scoring.video_score(video), mood=scoring.mood_score(get_meta(db, "nifty"), recent_listing_gain(db), news))
-    if which == "final":
-        parts |= scoring.demand_scores(snap)
-    flags = scoring.red_flags(rhp, news, price)
-    card = scoring.combine(parts, cfg.weights_final if which == "final" else cfg.weights_research, flags) if ai else None
+    video, snap, gmp = best_video(db, i), latest_snapshot(db, sym), fresh_gmp(db, sym)
+    older = db.gmp.find_one({"symbol": sym, "ts": {"$lte": (at - timedelta(hours=20)).isoformat()}}, sort=[("ts", DESCENDING)]) if gmp else None
     cal, estimates = backtest.calibration(db), {}
     if gmp:
         estimates["grey market"] = gmp["pct"]
     # History holds final figures, so only compare on or after the closing day.
-    if which == "final" and i["end"] <= at.date().isoformat() and cal and snap and None not in (snap["qib"], snap["big_hni"], snap["retail"]):
+    closing = i["end"] <= at.date().isoformat()
+    if which == "final" and closing and cal and snap and None not in (snap["qib"], snap["big_hni"], snap["retail"]):
         estimates["past IPOs with similar demand"] = backtest.predict(cal["coef"], snap)
-    gain, lot = scoring.mean(estimates.values()), i.get("lot")
+    gain = sum(estimates.values()) / len(estimates) if estimates else None
     bad = min(cal["p5_gain"] if cal else cfg.bad_listing_pct, 0)
-    opts = ([o.dict() for o in allotment.options(snap, price, lot, gain or 0, cfg.tax_pct, bad)]
-            if snap and lot and price and (gain is not None or not ai) else [])
+    opts = [o.dict() for o in allotment.options(snap, price, lot, gain or 0, cfg.tax_pct, bad)] if snap and lot and price else []
     if gain is None:        # odds are still known; rupees are not
         opts = [o | dict(expected_profit=None, profit_if_allotted=None) for o in opts]
-    gaps = dict(i.get("gaps") or {}) if ai else {}
-    if not video:
-        gaps["Anant Ladha video"] = "none matched yet"
-    if not gmp:
-        gaps["Grey market premium"] = "no current quote"
     end = date.fromisoformat(i["end"])
-    a = dict(i={k: v for k, v in i.items()}, stage=which, ai=ai, card=card, headlines=headlines,
-             crossed=crossed(snap, cfg), rule={"qib": cfg.trigger_qib, "big_hni": cfg.trigger_big_hni}, rhp=rhp, anchor=anchor, video=video, news=news, gmp=gmp,
+    a = dict(i=dict(i), stage=which, checks=big_hni_checks(snap, gmp, cfg), crossed=crossed(snap, gmp, cfg),
+             money=hni_money(db, i, snap, gmp, cfg), rule={"qib": cfg.trigger_qib, "big_hni": cfg.trigger_big_hni, "gmp": cfg.trigger_gmp},
+             video=video, headlines=(get_fact(db, sym, "headlines") or {}).get("links", []), gmp=gmp,
              gmp_before=older["pct"] if older else None, snap=snap, estimates=estimates, gain=gain, options=opts,
-             show_odds=i["end"] <= at.date().isoformat(),      # earlier, few have bid and the odds look far too good
-             issue_pe=scoring.issue_pe(rhp, price) if rhp else None, peers=[p for p in (rhp or {}).get("peers", []) if p["pe"]],
-             gaps=gaps, funds=allotment.lots_above(10 * allotment.LAKH, price, lot) * price if lot and price else None,
+             show_odds=closing,      # earlier, few have bid and the odds look far too good
+             funds=allotment.lots_above(10 * allotment.LAKH, price, lot) * price if lot and price else None,
              allotment_day=add_trading_days(db, end, 1).isoformat(), listing_day=add_trading_days(db, end, 3).isoformat(),
              cutoff=lifecycle.clock(cfg.bank_cutoff), decision_time=lifecycle.clock(cfg.decision_time))
     a["decision"] = decide(a, cfg, at)
-    a["meta"] = {"score": card and card["score"], "gain": gain, "video": bool(video), "anchor": bool(anchor), "verdict": a["decision"]["verdict"]}
+    a["meta"] = {"gain": gain, "video": bool(video), "verdict": a["decision"]["verdict"]}
     return a
 
 
-def crossed(snap: dict | None, cfg: Settings) -> bool:
-    return bool(snap) and (snap["qib"] or 0) >= cfg.trigger_qib and (snap["big_hni"] or 0) >= cfg.trigger_big_hni
+def show(c: dict) -> str:
+    """QIB 12.0x (needs 20x)"""
+    have = "unknown" if c["value"] is None else f"{c['value']:+.0f}%" if c["unit"] == "%" else f"{c['value']:.1f}x"
+    return f"{c['name']} {have}" + ("" if c["ok"] else f" (needs {c['need']:g}{c['unit']})")
 
 
 def decide(a: dict, cfg: Settings, at: datetime) -> dict:
-    """Plain rules, in order. Returns {verdict, headline, reasons, option}.
+    """Fixed rules, in order. Returns {verdict, headline, reasons, option}.
 
-    Without AI only two things decide: your demand rule, and whether he is negative.
-    With AI the score, expected gain and red flags can also veto."""
-    c, snap, why = a["card"], a["snap"], []
+    1. No live data: no advice.   2. He is negative: skip.
+    3. QIB, big HNI and grey market all pass, and your HNI money is free: big HNI.
+    4. Decent demand or grey market: one retail lot.   5. Otherwise skip."""
+    snap, gmp, view = a["snap"], a["gmp"], (a["video"] or {}).get("stance")
     out = lambda v, h, r, o=None: dict(verdict=v, headline=h, reasons=r, option=o)
     if not snap:
         return out("NO DATA", "No subscription data yet", ["NSE has not published bids for this IPO"])
@@ -333,39 +292,24 @@ def decide(a: dict, cfg: Settings, at: datetime) -> dict:
     if not src or at - datetime.fromisoformat(src) > timedelta(minutes=90):
         return out("NO DATA", "Subscription data is stale: check NSE yourself",
                    ["Last NSE update: " + (datetime.fromisoformat(src).strftime("%d %b, %I:%M %p") if src else "unknown")])
-    view, low = (a["video"] or {}).get("stance"), a["gain"] is not None and a["gain"] < cfg.min_expected_gain_pct
     if view == "negative":
-        why.append("Anant Ladha is negative on it")
-    if a["ai"]:
-        if c["flags"]:
-            why.append("Red flag: " + "; ".join(c["flags"]))
-        if c["completeness"] < 50:
-            why.append(f"Only {c['completeness']}% of the inputs are available")
-        if c["score"] is None or c["score"] < cfg.min_score:
-            why.append(f"Score {'is not available' if c['score'] is None else c['score']}, and your minimum is {cfg.min_score:g}")
-        if a["gain"] is None:
-            why.append("No listing-gain estimate is available")
-        elif low:
-            why.append(f"Expected listing gain {a['gain']:.1f}% is below {cfg.min_expected_gain_pct:g}%")
-    if why:
-        if not crossed(snap, cfg) and view != "negative" and not (a["ai"] and c["flags"]):
-            why.append("If demand jumps and crosses your rule, you will get a fresh alert")
-        return out("SKIP", "Skip", why)
-    if not crossed(snap, cfg):
-        return out("WAIT", "Not yet: demand is below your rule", [
-            f"QIB {snap['qib'] or 0:.1f}x (need {cfg.trigger_qib:g}x), big HNI {snap['big_hni'] or 0:.1f}x (need {cfg.trigger_big_hni:g}x)",
-            f"If both cross before {lifecycle.clock(cfg.bank_cutoff)}, you will get an alert. Otherwise skip"])
-    if not a["options"]:
-        return out("NO DATA", "Cannot work out odds", ["Lot size or price missing"])
-    o = a["options"][0]
-    if not o["expected_profit"] or o["expected_profit"] <= 0:       # a loss is expected, so the ranking would favour the smallest bid
-        o = next((x for x in a["options"] if x["category"] == "big_hni"), o)
-    why = ["Passes your demand rule" + (", minimum score and minimum expected gain" if a["ai"] else "")]
-    why.append({None: "Anant Ladha has a video on it" if a["video"] else "No video from Anant Ladha found", "cautious": "Note: Anant Ladha is cautious",
-                "neutral": "Anant Ladha is neutral"}.get(view, "Anant Ladha is positive"))
-    if low:
-        why.append(f"Warning: the estimated listing gain is only {a['gain']:.1f}%")
-    return out("APPLY", f"Apply in {lifecycle.CATEGORY[o['category']]}", why, o)
+        return out("SKIP", "Skip", ["Anant Ladha is negative on it"])
+    option = {o["category"]: o for o in a["options"]}
+    if not option.get("big_hni") or not option.get("retail"):
+        return out("NO DATA", "Cannot work out a bid", ["Lot size, price or category figures are missing"])
+    his = {None: "Anant Ladha has a video on it" if a["video"] else "No video from Anant Ladha found"}.get(
+        view, f"Anant Ladha is {'very positive' if view == 'strong_positive' else view}")
+    if a["crossed"] and a["money"]["free"]:
+        return out("APPLY", "Apply in Big HNI", [", ".join(show(c) for c in a["checks"]), his]
+                   + ([a["money"]["note"]] if a["money"]["note"] else []), option["big_hni"])
+    later = f"If all three pass before {lifecycle.clock(cfg.bank_cutoff)}, you will get a big HNI alert"
+    if a["crossed"]:
+        return out("APPLY", "Apply in Retail", [a["money"]["why"], his], option["retail"])
+    short = "Not big HNI: " + ", ".join(show(c) for c in a["checks"] if not c["ok"])
+    if (snap["qib"] or 0) >= cfg.retail_min_qib or (gmp and gmp["pct"] >= cfg.trigger_gmp):
+        return out("APPLY", "Apply in Retail", [short, his, later], option["retail"])
+    return out("SKIP", "Skip", [f"Weak demand: QIB {snap['qib'] or 0:.1f}x (retail needs {cfg.retail_min_qib:g}x)"
+                                + (f", grey market {gmp['pct']:+.0f}%" if gmp else ""), his, later])
 
 
 # ---------- alerts ----------
@@ -382,16 +326,18 @@ def push_version(a: dict, kind: str) -> dict:
         return dict(text=f"Closes {lifecycle.day(i['end'])}.{gmp}", tags=["tv"] if v else [], buttons=buttons, click=here or buttons[0][1])
     last_day = i["end"] == now().date().isoformat()
     if d["verdict"] == "APPLY" and last_day:
-        o = d["option"]
-        text = (f"{o['shares_bid']:,} shares at ₹{i['price_high']:g}, about ₹{o['amount'] / 1e5:.1f} lakh, before {a['cutoff']}. "
-                f"Chance about {o['odds'] * 100:.0f}%. {demand}{gmp} " + ". ".join(d["reasons"][1:]))
-        return dict(text=text, priority=5, tags=["white_check_mark"], buttons=buttons, click=click)
+        o, big = d["option"], d["option"]["category"] == "big_hni"
+        money = f"₹{o['amount'] / 1e5:.1f} lakh" if big else alerts.rupees(o["amount"])
+        swap = "Cancel your retail bid first: one PAN can hold only one. " if big and (i.get("mine") or {}).get("status") == "applied" else ""
+        text = (f"{swap}{o['shares_bid']:,} shares at ₹{i['price_high']:g}, about {money}, before {a['cutoff']}. "
+                f"Chance about {o['odds'] * 100:.0f}%. {demand}{gmp} " + ". ".join(d["reasons"][1:] if big else d["reasons"]))
+        return dict(text=text, priority=5 if big else 4, tags=["white_check_mark"], buttons=buttons, click=click)
     if not last_day:
         return dict(text=f"{demand}{gmp} You can apply now, but HNI bids can't be withdrawn, and waiting doesn't lower your chances. "
                          f"The decision comes on {lifecycle.day(i['end'])} at {a['decision_time']}.",
                     priority=4, tags=["chart_with_upwards_trend"], buttons=buttons, click=click)
     text = f"{demand}{gmp} " + ". ".join(d["reasons"])
-    level, tag = {"NO DATA": (5, "warning"), "WAIT": (4, "hourglass")}.get(d["verdict"], (3, "no_entry_sign"))
+    level, tag = {"NO DATA": (5, "warning")}.get(d["verdict"], (3, "no_entry_sign"))
     return dict(text=text, priority=level, tags=[tag], buttons=buttons, click=click)
 
 
@@ -406,27 +352,22 @@ def research_alerts(db, note: str = "") -> str:
             continue
         a = assess(db, i, "research") | {"note": note}
         opened = today > start or (today == start and t.time() >= hhmm("10:30"))
-        ai = a["ai"]
-        score = (("no score yet" if a["card"]["score"] is None else f"{a['card']['score']}/100") if ai else
-                 "Anant Ladha's video is out" if a["video"] else "no video from Anant Ladha yet")
+        v = a["video"]
+        his = ("no video from Anant Ladha yet" if not v else
+               f"Anant Ladha is {v['stance'].replace('_', ' ')}" if v["stance"] else "Anant Ladha's video is out")
         if not alerts.already_sent(db, sym, "research"):
-            if opened or (today < start and a["video"] and (a["rhp"] or not ai)):
+            if opened or (today < start and v):
                 ics = alerts.calendar_invite(f"{sym}-{end}", f"Decide: {i['name']} IPO closes today",
                                              datetime.combine(date.fromisoformat(end), hhmm(cfg.decision_time), IST),
                                              f"Check the IPO tracker and NSE subscription. Bank cut-off {a['cutoff']}.")
-                no_news = not ai and not a["video"]         # nothing to say yet: goes into one combined message
-                sent += alerts.send(db, sym, "research", f"{i['name']} IPO: {score}", "ipo.html", a, ics,
+                no_news = not v         # nothing to say yet: goes into one combined message
+                sent += alerts.send(db, sym, "research", f"{i['name']} IPO: {his}", "ipo.html", a, ics,
                                     push=push_version(a, "research"), quiet=no_news)
                 if no_news and start == today:
                     bare.append(i)
             continue
-        had = db.alerts.find_one({"_id": f"{sym}:research"})["meta"]
-        names = {"video": "Anant Ladha's video"} | ({"anchor": "the anchor list"} if ai else {})
-        late, waiting = [k for k in names if a[k] and not had.get(k)], [k for k in names if not a[k]]
-        if late and (not waiting or today > start or (today == start and t.hour >= 18)):
-            a["note"] = "Update: now includes " + " and ".join(names[k] for k in late)
-            sent += alerts.send(db, sym, "update", f"Update: {i['name']} IPO{' now ' if ai else ': '}{score}", "ipo.html", a,
-                                push=push_version(a, "update"))
+        if v and not db.alerts.find_one({"_id": f"{sym}:research"})["meta"].get("video"):
+            sent += alerts.send(db, sym, "update", f"{i['name']} IPO: {his}", "ipo.html", a, push=push_version(a, "update"))
     if bare:
         names = ", ".join(i["name"].removesuffix(" Limited") for i in bare)
         sent += alerts.send(db, "_", f"opened-{today}", f"{len(bare)} IPO{'s' if len(bare) > 1 else ''} opened today", "note.html",
@@ -439,24 +380,24 @@ def demand_alerts(db, note: str = "") -> str:
     today = t.date().isoformat()
     for i in db.issues.find({"start": {"$lte": today}, "end": {"$gte": today}}):
         sym, closing = i["_id"], i["end"] == today
-        if (i.get("mine") or {}).get("status") in ("skipped", "applied"):
+        mine = i.get("mine") or {}
+        if mine.get("status") == "skipped" or (mine.get("status") == "applied" and mine.get("category") != "retail"):
             continue
-        hit = crossed(latest_snapshot(db, sym), cfg) and not alerts.already_sent(db, sym, "10x")
-        due = (closing and hhmm(cfg.decision_time) <= t.time() <= hhmm("17:00") and not alerts.already_sent(db, sym, "decision"))
+        hit = crossed(latest_snapshot(db, sym), fresh_gmp(db, sym), cfg) and not alerts.already_sent(db, sym, "10x")
+        due = (closing and hhmm(cfg.decision_time) <= t.time() <= hhmm("17:00") and not mine
+               and not alerts.already_sent(db, sym, "decision"))
         if not (hit or due):
             continue
         a = assess(db, i, "final") | {"note": note, "closing": closing, "past_cutoff": closing and t.time() > hhmm(cfg.bank_cutoff)}
         d = a["decision"]
         if due:
-            db.issues.update_one({"_id": sym}, {"$set": {"decision": {"verdict": d["verdict"], "reasons": d["reasons"], "gain": a["gain"],
-                                                                      "score": a["meta"]["score"], "ts": t.isoformat()}}})
+            db.issues.update_one({"_id": sym}, {"$set": {"decision": {"verdict": d["verdict"], "reasons": d["reasons"], "gain": a["gain"], "category": d["option"] and d["option"]["category"], "ts": t.isoformat()}}})
             sent += alerts.send(db, sym, "decision", f"{d['headline']}: {i['name']} closes today", "ipo.html", a, push=push_version(a, "decision"))
         if hit and due and closing:
             alerts.send(db, sym, "10x", f"Demand rule crossed: {i['name']}", "ipo.html", a, quiet=True)     # the decision just said so
         elif hit:
-            rule = f"QIB {cfg.trigger_qib:g}x and big HNI {cfg.trigger_big_hni:g}x"
-            tail = d["headline"] if closing else "wait for the last day"
-            sent += alerts.send(db, sym, "10x", f"{rule} crossed: {i['name']} ({tail})", "ipo.html", a, push=push_version(a, "10x"))
+            title = f"{d['headline']}: {i['name']} now passes" if closing else f"{i['name']} passes your big HNI rule"
+            sent += alerts.send(db, sym, "10x", title, "ipo.html", a, push=push_version(a, "10x"))
     return f"{sent} sent"
 
 
@@ -476,7 +417,10 @@ def digest_lines(db, a: dict, today: str) -> list[str]:
         was = f", was {a['gmp_before']:+.0f}%" if a["gmp_before"] is not None and round(a["gmp_before"]) != round(a["gmp"]["pct"]) else ""
         out.append(f"Grey market {a['gmp']['pct']:+.0f}%{was}.")
     if a["crossed"]:
-        out.append("Already past your demand rule. You can apply now, but HNI bids can't be withdrawn, and waiting doesn't lower your chances.")
+        out.append("Passes your big HNI rule. " + (a["money"]["why"] + "." if not a["money"]["free"] else
+                   "You can apply now, but HNI bids can't be withdrawn, and waiting doesn't lower your chances."))
+    if a["video"] and a["video"]["stance"]:
+        out.append(f"Anant Ladha is {a['video']['stance'].replace('_', ' ')}.")
     return out
 
 
@@ -508,10 +452,12 @@ def digest(db) -> str:
     money = [f"{x['name']}: ₹{x['funds'] / 1e5:.1f} lakh by {x['when']}." for x in items if x["funds"]]
     # Money blocked for one IPO comes back only after its allotment, so it cannot fund another that closes before that.
     clash = any(b["i"]["end"] <= a["allotment_day"] for a, b in zip(rows, rows[1:]))
-    if clash and len(money) > 1:
-        money.append(f"These overlap, so applying to all needs ₹{sum(x['funds'] or 0 for x in items) / 1e5:.1f} lakh.")
+    if clash and len(money) > cfg.hni_slots:
+        best = max(rows, key=lambda a: a["gmp"]["pct"] if a["gmp"] else -99)
+        money.append("These overlap, and you have money for " + ("one" if cfg.hni_slots == 1 else str(cfg.hni_slots)) + " at a time."
+                     + (f" By grey market price, {best['i']['name'].removesuffix(' Limited')} is ahead." if best["gmp"] else ""))
     strong = [x["name"] for x in items if x["crossed"]]
-    title = f"Already past your rule: {', '.join(strong)}" if strong else f"IPO update: {', '.join(x['name'] for x in items)}"
+    title = f"Passes your big HNI rule: {', '.join(strong)}" if strong else f"IPO update: {', '.join(x['name'] for x in items)}"
     text = "\n\n".join([f"{x['name']}\n{' '.join(x['lines'])}" for x in items] + ["Keep ready\n" + "\n".join(money)] * bool(money))
     buttons = [("Open app", here)] if (here := phone.app_link()) else []
     buttons += [(f"Video: {x['name']}"[:40], x["video"]) for x in items]
@@ -570,7 +516,7 @@ JOBS = {  # name: (function, queue). The slow queue may wait on AI; the fast one
     "discover": (discover, "fast"), "gmp": (update_gmp, "fast"), "watch": (watch, "fast"),
     "demand_alerts": (demand_alerts, "fast"), "safety_net": (phone.safety_net, "fast"), "follow_up": (follow_up, "fast"),
     "digest": (digest, "fast"),
-    "videos": (update_videos, "slow"), "research": (research, "slow"), "research_alerts": (research_alerts, "slow"),
+    "videos": (update_videos, "slow"), "headlines": (update_headlines, "slow"), "research_alerts": (research_alerts, "slow"),
     "history": (update_history, "slow"),
 }
 
@@ -609,7 +555,7 @@ def due_jobs(db) -> list[str]:
     if live and stale("gmp", 115 if last_day else 235):
         out.append("gmp")
     if 7 <= t.hour < 23:
-        out += [j for j, m, need in (("videos", 55, True), ("research", 55, live), ("research_alerts", 10, live), ("follow_up", 55, True))
+        out += [j for j, m, need in (("videos", 55, True), ("headlines", 235, live), ("research_alerts", 10, live), ("follow_up", 55, True))
                 if need and stale(j, m)]
     cfg = get_settings(db)
     if cfg.digest_on and live and t.time() >= hhmm(cfg.digest_time) and stale("digest", (t - datetime.combine(

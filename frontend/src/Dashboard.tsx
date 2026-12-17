@@ -15,12 +15,11 @@ function Meter({ name, value, rule }: { name: string; value: number | null | und
     <div className="rail" role="img" aria-label={`${name} ${times(value)}, your rule is ${rule}x`}>{value != null && <i className={met ? 'met' : ''} style={{ width: at(value) + '%' }} />}<u style={{ left: at(rule) + '%' }} /></div></div>
 }
 
-function Card({ r, rule, ai }: { r: Row; rule: Rule; ai: boolean }) {
+function Card({ r, rule }: { r: Row; rule: Rule }) {
   return <article className="card ipo">
     <a className="top" href={href(r)}><span className="mono" aria-hidden>{r.name[0]}</span><div><h2>{short(r.name)}</h2><span className="mute small num">₹{r.price_low}–{r.price_high} · {when(r)}</span></div><Phase phase={r.phase} label={r.phase_label} /></a>
     <div className="meters"><Meter name="QIB" value={r.snap?.qib} rule={rule.qib} /><Meter name="Big HNI" value={r.snap?.big_hni} rule={rule.big_hni} /></div>
-    <div className="facts"><span className="mute">Grey market<b className={'num ' + ((r.gmp?.pct ?? 0) < 0 ? 'bad' : '')} style={{ color: (r.gmp?.pct ?? 0) < 0 ? undefined : 'var(--ink)' }}>{pct(r.gmp?.pct, true)}</b></span>
-      {ai && <span className="mute">Score<b className="num" style={{ color: 'var(--ink)' }}>{r.card?.score ?? '–'}</b></span>}
+    <div className="facts"><span className="mute">Grey market<b className="num" style={{ color: 'var(--ink)' }}>{pct(r.gmp?.pct, true)} <span className={(r.gmp?.pct ?? -99) >= rule.gmp ? 'good small' : 'mute small'}>{(r.gmp?.pct ?? -99) >= rule.gmp ? '✓ ' : ''}of {rule.gmp}%</span></b></span>
       <span className="mute" style={{ textAlign: 'right' }}>Anant Ladha{r.video ? <span style={{ display: 'block' }}>{r.video.stance ? <StanceTag s={r.video.stance} source={r.video.source} /> : <a href={r.video.url} target="_blank" rel="noreferrer">Watch video</a>}</span> : <b>No video yet</b>}</span></div>
     <p className="todo">{r.next.text}</p></article>
 }
@@ -38,9 +37,9 @@ function Countdown({ rows, time }: { rows: Row[]; time: string }) {
 }
 
 export function Dashboard() {
-  const q = useQuery({ queryKey: ['issues'], queryFn: () => api<{ issues: Row[]; pipeline: Upcoming[]; rule: Rule; ai: boolean; decision_time: string }>('issues'), refetchInterval: 30000 })
+  const q = useQuery({ queryKey: ['issues'], queryFn: () => api<{ issues: Row[]; pipeline: Upcoming[]; rule: Rule; decision_time: string }>('issues'), refetchInterval: 30000 })
   if (!q.data) return q.error ? <Err e={q.error} /> : <Loading />
-  const { issues, pipeline, rule, ai, decision_time } = q.data
+  const { issues, pipeline, rule, decision_time } = q.data
   const yours = issues.filter(r => r.next.owner === 'you').sort((a, b) => +b.next.urgent - +a.next.urgent)
   const live = issues.filter(r => ['upcoming', 'open', 'last_day'].includes(r.phase)), rest = issues.filter(r => !live.includes(r)).reverse()
   return <>
@@ -48,8 +47,8 @@ export function Dashboard() {
     {yours.length > 0 && <section className="stack"><h2>Your next moves</h2>{yours.map(r => <div key={r.symbol} className={'card move' + (r.next.urgent ? ' urgent' : '')}>
       <div className="what"><h2><a href={href(r)}>{short(r.name)}</a></h2><p className={r.next.urgent ? '' : 'mute'}>{r.next.text}</p></div>
       <Actions symbol={r.symbol} next={r.next} lot={r.lot} price={r.price_high} video={r.video} /></div>)}</section>}
-    <section className="stack"><div className="row between"><h2>Open and opening soon</h2><span className="mute small">NSE and BSE bids combined</span></div>
-      {live.length ? <div className="cards">{live.map(r => <Card key={r.symbol} r={r} rule={rule} ai={ai} />)}</div> : <p className="card mute">No mainboard IPOs are open or listed as upcoming on NSE.</p>}</section>
+    <section className="stack"><div className="row between"><h2>Open and opening soon</h2><span className="mute small">Bars show demand against your big HNI rule</span></div>
+      {live.length ? <div className="cards">{live.map(r => <Card key={r.symbol} r={r} rule={rule} />)}</div> : <p className="card mute">No mainboard IPOs are open or listed as upcoming on NSE.</p>}</section>
     {pipeline.length > 0 && <section className="card stack"><div className="row between"><h2>Announced, not on NSE yet</h2><span className="mute small">From ipowatch.in</span></div>
       <div className="scroll"><table><thead><tr><th>IPO</th><th>Opens</th><th>Closes</th><th>Price band</th><th className="r">Grey market</th></tr></thead><tbody>
         {pipeline.map(p => <tr key={p.name}><td>{p.name}</td><td>{p.opens || 'Not set'}</td><td>{p.closes || 'Not set'}</td><td>{p.band?.match(/[1-9]/) ? p.band : 'Not set'}</td><td className="r num">{pct(p.pct, true)}</td></tr>)}</tbody></table></div></section>}

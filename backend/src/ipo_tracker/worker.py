@@ -30,7 +30,7 @@ def run(job: str):
         pipeline.run_job(db, "demand_alerts")
     if job in ("watch", "demand_alerts", "discover"):       # decisions made or dates changed: update the standby warnings
         pipeline.run_job(db, "safety_net")
-    if job in ("research", "videos"):
+    if job == "videos":
         pipeline.run_job(db, "research_alerts")
     return result
 

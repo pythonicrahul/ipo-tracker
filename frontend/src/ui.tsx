@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, CATEGORY, rupees, STANCE, type Category, type Next, type Stance } from './api'
+import { api, CATEGORY, pct, rupees, STANCE, times, type Category, type CheckRow, type Next, type Stance } from './api'
 
 export const Err = ({ e }: { e: unknown }) => e ? <p className="error" role="alert">{e instanceof Error ? e.message : String(e)}</p> : null
 export const Loading = () => <p className="mute">Loading…</p>
@@ -16,7 +16,7 @@ export const PHASES = [['upcoming', 'Opens soon'], ['open', 'Open'], ['last_day'
 const TONE: Record<string, string> = { open: 'info', last_day: 'warn', allotment: 'info', listing: 'info' }
 export const Phase = ({ phase, label }: { phase: string; label: string }) => <span className={'tag ' + (TONE[phase] ?? '')}>{label}</span>
 
-export const StanceTag = ({ s, source }: { s: Stance | null; source?: string | null }) => s ? <span className={'tag ' + STANCE[s][0]}>{STANCE[s][1]}{source === 'ai' && ' (AI)'}</span> : <span className="tag">Not recorded</span>
+export const StanceTag = ({ s, source }: { s: Stance | null; source?: string | null }) => s ? <span className={'tag ' + STANCE[s][0]}>{STANCE[s][1]}{source === 'ai' && ', by AI'}</span> : <span className="tag">Not recorded</span>
 
 /** One click after watching. Your reading always beats the AI's. */
 export function StancePick({ symbol, current, videoId, onDone }: { symbol: string; current: Stance | null; videoId: string | null; onDone?: () => void }) {
@@ -62,4 +62,10 @@ export function Actions({ symbol, next, lot, price, suggested, video }: { video?
       </form>
     </Modal>}
   </div>
+}
+
+export const checkText = (c: CheckRow) => c.value == null ? 'unknown' : c.unit === '%' ? pct(c.value, true) : times(c.value)
+
+export function Checks({ rows }: { rows: CheckRow[] }) {
+  return <ul className="checks">{rows.map(c => <li key={c.name}><b className={c.ok ? 'good' : 'bad'} aria-label={c.ok ? 'Passed' : 'Not met'}>{c.ok ? '✓' : '✗'}</b><div>{c.name}<span className="mute small num">{checkText(c)}, needs {c.need}{c.unit}</span></div></li>)}</ul>
 }
