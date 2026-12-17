@@ -109,15 +109,19 @@ def update_videos(db) -> str:
     summary = f"{total} IPO videos this week, {matched} matched to a tracked IPO" + (f"; captions pending: {why}" if why else "")
     if not video_ai.is_on(cfg):
         return summary
-    done, why = 0, ""
-    for v in db.videos.find({"status": {"$ne": "done"}, "published": {"$gte": cutoff}}):
+    done, why, began = 0, "", now()
+    unread = list(db.videos.find({"status": {"$ne": "done"}, "published": {"$gte": cutoff}}))
+    for v in sorted(unread, key=lambda v: (bool(v.get("matched")), v["published"]), reverse=True):     # IPOs you can act on first
         if v["tries"] >= MAX_TRIES:
             continue
+        if now() - began > timedelta(minutes=12):       # leave time to finish before the job's own limit
+            break
         try:
             facts = video_ai.understand(db, v, candidates)
         except video_ai.Unavailable as e:
             why = str(e)
-            db.videos.update_one({"_id": v["_id"]}, {"$inc": {"tries": 1}})
+            if not isinstance(e, video_ai.Busy):
+                db.videos.update_one({"_id": v["_id"]}, {"$inc": {"tries": 1}})
             continue
         views = [view | {"symbol": match_symbol(view, candidates)} for view in facts["ipos"]]
         db.videos.update_one({"_id": v["_id"]}, {"$set": {"views": views, "read_by": facts["model"], "status": "done", "tries": 0}})

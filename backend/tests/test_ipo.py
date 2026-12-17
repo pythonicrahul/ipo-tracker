@@ -819,7 +819,28 @@ def test_groq_reads_captions_and_backs_up_gemini(con, ai, monkeypatch):
     ai.state["gemini_down"] = True
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     assert "1 read by AI" in collect(con, monkeypatch)
-    assert [("googleapis" in u) for u, _ in ai.calls] == [True, False]
+    assert [("googleapis" in u) for u, _ in ai.calls] == [True, True, True, False]        # all free Geminis, then Groq
+
+
+def test_a_busy_gemini_is_replaced_and_never_counted_as_a_failure(con, ai, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    real = video_ai.httpx.post
+
+    def first_is_busy(url, headers=None, json=None, timeout=None):
+        if json["model"] == "gemini-4-hydrogen":
+            return httpx.Response(503, json=[{"error": {"message": "high demand"}}])
+        return real(url, headers, json, timeout)
+    monkeypatch.setattr(video_ai.httpx, "post", first_is_busy)
+    assert "1 read by AI" in collect(con, monkeypatch)
+    assert con.videos.find_one()["read_by"] == "gemini-3.8-flash"
+    con.videos.update_one({}, {"$set": {"status": "new", "views": []}})
+    con.llm_calls.delete_many({})
+    ai.state["gemini_down"] = True
+    for _ in range(12):
+        pipeline.update_videos(con)
+    assert con.videos.find_one()["tries"] == 0
+    ai.state["gemini_down"] = False
+    assert "1 read by AI" in pipeline.update_videos(con)
 
 
 def test_groq_alone_says_why_it_cannot_help_without_captions(con, ai, monkeypatch):

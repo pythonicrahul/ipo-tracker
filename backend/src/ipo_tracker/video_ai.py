@@ -27,6 +27,8 @@ PROVIDERS = {     # key, default model
     "openrouter": ("OPENROUTER_API_KEY", "google/gemini-3.8-flash"),
 }
 FREE = ("gemini", "groq")           # the only ones "auto" will use
+GEMINI_SPARES = ("gemini-3.8-flash", "gemini-3.6-flash")      # also free; used when the first is too busy
+TIMEOUT = 420                       # a video has taken over four minutes at busy times
 PROMPT_VERSION = 1
 CAPTION_CHARS = 7000                # keeps a request inside Groq's free 8,000 tokens a minute
 MAX_OUT = 2000
@@ -42,6 +44,10 @@ Write each text field as one short plain-English sentence, translating Hindi."""
 
 class Unavailable(RuntimeError):
     """The model could not be used: no key, over a limit, bad reply or API error."""
+
+
+class Busy(Unavailable):
+    """Overloaded or at its free limit: worth another model now, or another try later."""
 
 
 class VideoIpo(BaseModel):
@@ -110,7 +116,7 @@ def condense(segments: list, moments: list[dict], limit: int = CAPTION_CHARS) ->
 
 def _post(url: str, headers: dict, body: dict) -> dict:
     try:
-        r = httpx.post(url, headers=headers, json=body, timeout=300)
+        r = httpx.post(url, headers=headers, json=body, timeout=TIMEOUT)
         d = r.json()
     except (httpx.HTTPError, ValueError) as e:
         raise Unavailable(f"no usable reply ({type(e).__name__})") from e
@@ -118,7 +124,9 @@ def _post(url: str, headers: dict, body: dict) -> dict:
         d = d[0] if d else {}
     if r.status_code != 200 or d.get("error"):
         message = str((d.get("error") or {}).get("message", ""))[:160]
-        raise Unavailable("free limit reached, will try again" if r.status_code == 429 else f"error {r.status_code}: {message}")
+        if r.status_code in (429, 500, 502, 503, 504):
+            raise Busy("free limit reached" if r.status_code == 429 else "too busy")
+        raise Unavailable(f"error {r.status_code}: {message}")
     return d
 
 
@@ -178,16 +186,20 @@ def _call(provider: str, model: str, text: str, video_id: str) -> tuple[str, flo
 
 def understand(db, v: dict, candidates: list[dict], fresh: bool = False) -> dict:
     """{ipos: [...], model} for one video, from the first provider that manages it."""
-    cfg, problems = get_settings(db), []
+    cfg, problems, busy = get_settings(db), [], True
     listing = "\n".join(f"{c['_id']}: {c['name']}" for c in candidates) or "(none)"
     ask = (f"Video title: {v['title']}\n\nIPOs open now (symbol: legal name). He sometimes uses a brand name instead:\n{listing}\n\n"
            "Give his view of each IPO he analyses.")
+    plan = []
     for provider in chain(cfg):
-        model = cfg.video_model if cfg.video_model and cfg.video_ai == provider else PROVIDERS[provider][1]
+        chosen = cfg.video_model if cfg.video_ai == provider else None
+        plan += [(provider, m) for m in ([chosen] if chosen else [PROVIDERS[provider][1], *(GEMINI_SPARES if provider == "gemini" else ())])]
+    for provider, model in plan:
         text = ask
         if provider != "gemini":
             if not v.get("segments"):
                 problems.append(f"{provider}: YouTube gave no captions to read")
+                busy = busy and len(plan) > 1
                 continue
             text = f"Automatic Hindi captions, often misheard:\n<captions>\n{condense(v['segments'], v.get('moments') or [])}\n</captions>\n\n{ask}"
         key = hashlib.sha256(json.dumps([PROMPT_VERSION, provider, model, v["_id"], text], ensure_ascii=False).encode()).hexdigest()
@@ -203,8 +215,9 @@ def understand(db, v: dict, candidates: list[dict], fresh: bool = False) -> dict
         except (Unavailable, ValidationError, KeyError, IndexError, TypeError) as e:
             why = str(e) if isinstance(e, Unavailable) else f"unusable reply ({type(e).__name__})"
             db.llm_calls.insert_one(row | dict(result=None, error=why, usd=usd))
-            problems.append(f"{provider}: {why}")
+            problems.append(f"{model}: {why}")
+            busy = busy and isinstance(e, Busy)
             continue
         db.llm_calls.replace_one({"_id": key}, row | dict(_id=key, result=result, error=None, usd=usd), upsert=True)
         return result
-    raise Unavailable("; ".join(problems) or "no AI key is set")
+    raise (Busy if busy and problems else Unavailable)("; ".join(problems) or "no AI key is set")
