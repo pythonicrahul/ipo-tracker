@@ -30,7 +30,7 @@ class PhoneError(RuntimeError):
 def app_link(page: str = "") -> str | None:
     """Address of this app, if it can be opened from a phone."""
     host = os.environ.get("APP_HOST", "").split(",")[0].strip()
-    return f"https://{host}/#/{page}" if host else None
+    return f"https://{host}/app/#/{page}" if host else None
 
 
 def new_topic() -> str:

@@ -14,13 +14,13 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open http://localhost:8080. Without a password it can only be opened from that computer.
+Open http://localhost:8080/app/. Without a password it can only be opened from that computer.
 
 ## How it works
 
 | Part | Job |
 |---|---|
-| `web` | React app, served by Caddy, which also handles HTTPS |
+| `web` | Caddy: the landing page at `/` (`frontend/site`), the React app at `/app/`, and HTTPS |
 | `api` | FastAPI |
 | `beat` | Every minute, asks which jobs are due |
 | `worker-fast` | NSE bids, grey market prices, alerts |
