@@ -759,3 +759,18 @@ def test_phone_links_open_the_app_when_it_is_public(con, ntfy, monkeypatch):
     pipeline.demand_alerts(con)
     p = [j for m, _, j in ntfy if m == "POST"][0]
     assert p["click"] == "https://ipo.example.com/#/ipo/CARLINDIA" and p["actions"][0]["label"] == "Open IPO"
+
+
+def test_captions_are_not_requested_forever(con, monkeypatch):
+    calls = []
+
+    def refused(v):
+        calls.append(v)
+        raise http.SourceError("no captions")
+    monkeypatch.setattr(pipeline.youtube, "recent_videos", lambda c: [dict(
+        video_id="abcdefghijk", title="Carlsberg India IPO review", published="2026-12-16T13:45:06+00:00")])
+    monkeypatch.setattr(pipeline.youtube, "transcript", refused)
+    for _ in range(10):
+        assert "1 matched" in pipeline.update_videos(con)
+    assert len(calls) == pipeline.CAPTION_TRIES
+    assert pipeline.assess(con, con.issues.find_one())["video"]["captions"] is False

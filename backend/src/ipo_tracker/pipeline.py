@@ -18,6 +18,7 @@ from .sources.http import SourceError, get
 log = logging.getLogger(__name__)
 PROBLEMS = (SourceError, Unavailable)
 MAX_TRIES = 4
+CAPTION_TRIES = 6       # hourly; captions can take a while, and YouTube refuses them to some servers
 
 
 # ---------- calendar ----------
@@ -96,12 +97,13 @@ def update_videos(db) -> str:
     for v in db.videos.find({"published": {"$gte": cutoff}}):
         found = [c["_id"] for c in candidates if web.in_title(v["title"], c["name"], c["_id"], c.get("aliases") or [])]
         db.videos.update_one({"_id": v["_id"]}, {"$set": {"matched": found}})
-        if v.get("segments"):
+        if v.get("segments") or v.get("caption_tries", 0) >= CAPTION_TRIES:
             continue
         try:
             seg = youtube.transcript(v["_id"])
         except SourceError as e:
             why = str(e)
+            db.videos.update_one({"_id": v["_id"]}, {"$inc": {"caption_tries": 1}})
             continue
         db.videos.update_one({"_id": v["_id"]}, {"$set": {"segments": seg, "moments": youtube.key_moments(seg), "status": "fetched"}})
         captions += 1

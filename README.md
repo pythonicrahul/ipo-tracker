@@ -58,6 +58,7 @@ your bank's cut-off if demand was still short. ntfy holds messages for at most 3
 - Odds assume everyone bids the category minimum. Against three published 2026 notices they were within 10%, slightly low.
 - The track record uses final demand. At 2:30 PM bidding is unfinished, so some good IPOs first show Wait or Skip.
 - Key moments are found by keyword in automatic captions. They show where he speaks, not what he concludes.
+- YouTube refuses captions to many cloud servers. Videos are still found and linked there, but without key moments.
 - Score weights (AI only) are judgement, not fitted.
 
 ## Put it on a server
