@@ -237,7 +237,7 @@ def hni_money(db, i: dict, snap: dict | None, gmp: dict | None, cfg: Settings) -
         better = sorted((x for x in rivals if (x[0], x[1]["_id"]) > (worth(i, snap, gmp), i["_id"])), key=lambda x: -x[0])
         if len(better) >= cfg.hni_slots - len(held):
             return dict(free=False, why=f"{short(better[0][1])} closes the same day and is the better use of your big HNI money", note=None)
-    return dict(free=True, why=None, note=note)
+    return dict(free=True, why=None, note=note if passes else None)
 
 
 def assess(db, i: dict, which: str | None = None) -> dict:

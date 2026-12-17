@@ -245,6 +245,8 @@ def test_a_stronger_one_closing_tomorrow_is_mentioned(con):
     other(con, "LATER", "2026-12-22", qib=2, big=2, pct=56)
     v = verdict(con)
     assert v["option"]["category"] == "big_hni" and "Later closes Tue 22 Dec" in v["reasons"][-1]
+    snap(con, 6, 2, ts=NOW + timedelta(seconds=5))
+    assert pipeline.assess(con, con.issues.find_one())["money"]["note"] is None         # no big HNI bid, nothing to weigh up
 
 
 def test_retail_bid_can_be_upgraded_when_the_rule_passes_later(con, ntfy):
