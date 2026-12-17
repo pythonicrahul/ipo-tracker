@@ -1,0 +1,9 @@
+# Server only. Caddy gets and renews the HTTPS certificate for APP_HOST by itself.
+services:
+  web:
+    ports: !override ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${APP_HOST:?set APP_HOST in .env}
+    volumes: ["caddy:/data"]
+volumes:
+  caddy:

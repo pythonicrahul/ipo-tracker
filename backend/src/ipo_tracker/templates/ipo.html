@@ -1,0 +1,69 @@
+{% set names = {'gmp':'Grey market premium','anchor':'Anchor quality','valuation':'Valuation vs peers','fundamentals':'Business and RHP','video':'Anant Ladha','mood':'Market mood and news','qib':'QIB demand','big_hni':'Big HNI demand','retail':'Retail demand','small_hni':'Small HNI'} %}
+{% set cats = {'big_hni':'Big HNI','small_hni':'Small HNI','retail':'Retail'} %}
+{% macro h(t) %}<h3 style="margin:24px 0 6px;font-size:15px">{{ t }}</h3>{% endmacro %}
+{% macro bullets(xs) %}<ul style="margin:4px 0;padding-left:20px">{% for x in xs %}<li>{{ x }}</li>{% endfor %}</ul>{% endmacro %}
+{% set td = 'style="padding:5px 12px 5px 0;border-bottom:1px solid #ddd;text-align:left"' %}
+<!doctype html><html><head><meta charset="utf-8"></head><body style="font:14px/1.5 -apple-system,Segoe UI,Arial,sans-serif;max-width:640px;margin:auto;padding:16px;color:#1a1a1a;background:#fff">
+<h2 style="margin:0">{{ i.name }}</h2>
+<div style="color:#555">Opens {{ i.start|day }} · closes {{ i.end|day }} · ₹{{ '%g'|format(i.price_low) }}–{{ '%g'|format(i.price_high) }} · lot {{ i.lot or '–' }}</div>
+{% if note %}<p style="background:#fff4d6;padding:8px 10px">{{ note }}</p>{% endif %}
+
+{% if decision and stage == 'final' %}
+<div style="margin:16px 0;padding:12px 14px;border-left:5px solid {{ {'APPLY':'#1a7f37','WAIT':'#b26a00'}.get(decision.verdict,'#8a1c1c') }};background:#f6f6f6">
+<b style="font-size:18px">{% if not closing and decision.verdict == 'APPLY' %}Looks good so far, but wait for the last day{% else %}{{ decision.headline }}{% endif %}</b>
+{{ bullets(decision.reasons) }}
+{% if past_cutoff %}<b>It is past your bank's cut-off ({{ cutoff }}).</b>{% endif %}
+</div>
+{% endif %}
+
+{% if ai %}
+<p style="font-size:17px;margin:14px 0 4px"><b>Score: {{ card.score if card.score is not none else 'not available' }}{% if card.score is not none %}/100{% endif %}</b>
+<span style="color:#555;font-size:13px"> · based on {{ card.completeness }}% of the inputs{% if card.capped %} · capped at 45 by a red flag{% endif %}</span></p>
+{% if card.flags %}<p style="color:#8a1c1c;margin:4px 0"><b>Red flags:</b> {{ card.flags|join('; ') }}</p>{% endif %}
+{% endif %}
+
+{% if video %}{{ h('Anant Ladha: ' ~ (video.stance|replace('_',' ') if video.stance else 'video')) }}
+<p style="margin:4px 0">{% if video.rank %}Ranked {{ video.rank }} of {{ video.ranked_out_of }}. {% endif %}{{ video.summary or '' }} <a href="{{ video.url }}">{{ video.title }}</a></p>
+{% if video.his_risks %}{{ bullets(video.his_risks[:3]) }}{% elif video.moments %}{% if video.several %}<p style="color:#555;font-size:12px;margin:4px 0">This video covers several IPOs.</p>{% endif %}
+<ul style="margin:4px 0;padding-left:20px">{% for m in video.moments %}<li><a href="{{ m.url }}">{{ m.label }}, {{ m.t // 60 }}:{{ '%02d'|format(m.t % 60) }}</a> {{ m.quote }}</li>{% endfor %}</ul>{% endif %}
+{% else %}{{ h('Anant Ladha') }}<p style="margin:4px 0">No video on this IPO found yet.</p>{% endif %}
+
+{% if snap and stage == 'final' %}
+{{ h('Subscription') }}
+<table style="border-collapse:collapse"><tr><th {{ td|safe }}>QIB</th><th {{ td|safe }}>Big HNI</th><th {{ td|safe }}>Small HNI</th><th {{ td|safe }}>Retail</th></tr>
+<tr><td {{ td|safe }}>{{ snap.qib|times }}</td><td {{ td|safe }}>{{ snap.big_hni|times }}</td><td {{ td|safe }}>{{ snap.small_hni|times }}</td><td {{ td|safe }}>{{ snap.retail|times }}</td></tr></table>
+<div style="color:#555;font-size:12px">NSE and BSE combined, as of {{ snap.source_time[11:16] if snap.source_time else 'unknown time' }} on {{ snap.source_time|day }}</div>
+{% endif %}
+
+{% if options and show_odds and stage == 'final' %}
+{{ h('What each application is worth') }}
+<table style="border-collapse:collapse"><tr><th {{ td|safe }}>Category</th><th {{ td|safe }}>Bid</th><th {{ td|safe }}>Chance</th><th {{ td|safe }}>Average profit</th><th {{ td|safe }}>If allotted</th><th {{ td|safe }}>Bad listing</th></tr>
+{% for o in options %}<tr><td {{ td|safe }}>{{ cats[o.category] }}</td><td {{ td|safe }}>{{ o.shares_bid }} shares<br>{{ o.amount|rupees }}</td><td {{ td|safe }}>~{{ (o.odds*100)|pct }}</td><td {{ td|safe }}>{{ o.expected_profit|rupees }}</td><td {{ td|safe }}>{{ o.profit_if_allotted|rupees }}</td><td {{ td|safe }}>{{ o.worst_case|rupees }}</td></tr>{% endfor %}</table>
+<p style="color:#555;font-size:12px">{% if estimates %}After tax. Expected listing gain {{ gain|pct }}, from {% endif %}{% for k, v in estimates.items() %}{{ k }} ({{ v|pct }}){{ ', ' if not loop.last else '.' }}{% endfor %} Chances fall as more bids arrive before closing. Use one category only. HNI bids can't be withdrawn or lowered.</p>
+{% endif %}
+
+{% if rhp %}
+{{ h('The business') }}
+<p style="margin:4px 0">{{ rhp.business }}</p>
+{{ h('For') }}{{ bullets(rhp.positives[:3]) }}
+{{ h('Against') }}{{ bullets(rhp.risks[:3]) }}
+{{ h('Valuation') }}
+<p style="margin:4px 0">P/E {{ '%.1f'|format(issue_pe) if issue_pe else 'not available' }}{% if peers %} against {% for p in peers[:5] %}{{ p.name }} {{ '%.1f'|format(p.pe) }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}.
+Fresh issue {{ '₹%g cr'|format(rhp.fresh_issue_cr) if rhp.fresh_issue_cr else 'none' }}, existing owners selling {{ '₹%g cr'|format(rhp.offer_for_sale_cr) if rhp.offer_for_sale_cr else 'none' }}.</p>
+{% if rhp.shareholder_quota %}<p style="background:#e8f4ea;padding:8px 10px"><b>Shareholder quota:</b> {{ rhp.shareholder_quota_terms or 'see the RHP for terms' }} If you qualify, this can be an extra application. Confirm the terms in the RHP.</p>{% endif %}
+{% endif %}
+
+{% if gmp %}{{ h('Grey market premium') }}<p style="margin:4px 0">₹{{ '%g'|format(gmp.premium) }} ({{ gmp.pct|pct }}){% if gmp_before is not none %}, was {{ gmp_before|pct }} a day or more ago{% endif %}. Unofficial and easily moved.</p>{% endif %}
+
+{% if anchor %}{{ h('Anchor investors') }}<p style="margin:4px 0">{% for x in anchor.investors[:10] %}{{ x.name }}{% if x.percent_of_anchor_book %} ({{ x.percent_of_anchor_book|pct }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}{% if anchor.investors|length > 10 %} and {{ anchor.investors|length - 10 }} more{% endif %}</p>{% endif %}
+
+{% if news %}{{ h('News: ' ~ news.sentiment|replace('_',' ')) }}{{ bullets(news.key_points[:3]) }}{% elif headlines %}{{ h('Headlines') }}<ul style="margin:4px 0;padding-left:20px">{% for x in headlines[:4] %}<li><a href="{{ x.link }}">{{ x.title }}</a></li>{% endfor %}</ul>{% endif %}
+
+{% if ai %}{{ h('How the score was built') }}
+<table style="border-collapse:collapse">{% for k, v in card.parts.items() %}<tr><td {{ td|safe }}>{{ names[k] }}</td><td {{ td|safe }}>{{ v if v is not none else 'missing' }}</td><td {{ td|safe }}>weight {{ card.weights[k] }}</td></tr>{% endfor %}</table>{% endif %}
+{% if gaps and ai %}<p style="color:#8a5a00"><b>Missing:</b> {% for k, v in gaps.items() %}{{ k }} ({{ v }}){{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
+
+{% if stage == 'research' %}{{ h('What to do now') }}
+<p style="margin:4px 0">Don't apply yet. If you like it, keep {{ funds|rupees }} ready for a big HNI bid through net-banking ASBA. Your decision email comes on {{ i.end|day }} around {{ decision_time }}.</p>{% endif %}
+<p style="color:#555;font-size:12px">Expected allotment {{ allotment_day|day }}, listing {{ listing_day|day }}. {{ made }}. This is an automated estimate, not a guarantee.</p>
+</body></html>

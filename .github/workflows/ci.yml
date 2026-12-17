@@ -1,0 +1,67 @@
+name: CI
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+concurrency: {group: "ci-${{ github.ref }}", cancel-in-progress: false}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Backend tests
+        working-directory: backend
+        run: pipx install uv && uv sync --frozen -q && uv run pytest -q
+      - name: Frontend type check and build
+        working-directory: frontend
+        run: npm ci --silent && npm run build
+      - name: Scripts and compose files
+        run: |
+          shellcheck deploy/*.sh
+          cp .env.example .env
+          docker compose config -q
+          APP_HOST=example.com docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+
+  images:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-24.04-arm        # same processor type as the server
+    timeout-minutes: 25
+    permissions: {contents: read, packages: write}
+    strategy: {matrix: {part: [backend, web]}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Build and push
+        env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.part }}
+          DIR: ${{ matrix.part == 'web' && 'frontend' || 'backend' }}
+        run: |
+          printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -q --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$IMAGE:$GITHUB_SHA" "$DIR"
+          docker push -q "$IMAGE:$GITHUB_SHA"
+
+  deploy:
+    if: github.event_name == 'push' && vars.DEPLOY_ENABLED == 'true'
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency: {group: production, cancel-in-progress: false}
+    permissions: {packages: read}
+    steps:
+      - name: Deploy this commit
+        env:
+          KEY: ${{ secrets.DEPLOY_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          printf '%s\n' "$KEY" > key
+          printf '%s\n' "$KNOWN_HOSTS" > known_hosts
+          printf '%s\n' "$TOKEN" | ssh -i key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes "ubuntu@$HOST" "$GITHUB_SHA"

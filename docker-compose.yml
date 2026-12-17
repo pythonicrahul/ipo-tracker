@@ -1,0 +1,95 @@
+# Runs on your own computer as is: http://localhost:8080, reachable from that computer only.
+# The server adds docker-compose.prod.yml, which publishes ports 80 and 443 with HTTPS.
+name: ipo-tracker
+
+x-logging: &logging
+  logging: {driver: json-file, options: {max-size: 5m, max-file: "3"}}
+
+x-backend: &backend
+  build: ./backend
+  image: ${IMAGE_PREFIX:-ipo-tracker}-backend:${IMAGE_TAG:-local}
+  env_file: .env
+  environment:
+    MONGO_URL: mongodb://mongo:27017
+    REDIS_URL: redis://redis:6379/0
+    TZ: Asia/Kolkata
+  depends_on:
+    mongo: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  restart: unless-stopped
+  init: true
+  security_opt: ["no-new-privileges:true"]
+  <<: *logging
+
+services:
+  web:
+    build: ./frontend
+    image: ${IMAGE_PREFIX:-ipo-tracker}-web:${IMAGE_TAG:-local}
+    ports: ["127.0.0.1:${WEB_PORT:-8080}:8080"]
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+    <<: *logging
+
+  api:
+    <<: *backend
+    command: uvicorn ipo_tracker.api:app --host 0.0.0.0 --port 8000 --no-access-log
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/ping', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # Exchange data and alerts. Kept apart so slow reading can never delay a 10x alert.
+  worker-fast:
+    <<: *backend
+    command: celery -A ipo_tracker.worker worker -Q fast -c 1 -n fast@%h --loglevel WARNING
+
+  worker-slow:
+    <<: *backend
+    command: celery -A ipo_tracker.worker worker -Q slow -c 1 -n slow@%h --loglevel WARNING
+
+  beat:
+    <<: *backend
+    command: celery -A ipo_tracker.worker beat -s /state/beat --pidfile= --loglevel WARNING
+
+  mongo:
+    image: mongo:8
+    command: ["mongod", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25", "--quiet"]
+    volumes: ["mongo:/data/db"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+      start_interval: 3s
+    <<: *logging
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+      start_interval: 2s
+    <<: *logging
+
+  # Optional: Cloudflare Tunnel with Cloudflare Access in front. See the README.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment: ["TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}"]
+    profiles: [cloudflare]
+    depends_on: [web]
+    restart: unless-stopped
+    <<: *logging
+
+volumes:
+  mongo:
