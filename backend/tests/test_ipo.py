@@ -774,3 +774,69 @@ def test_captions_are_not_requested_forever(con, monkeypatch):
         assert "1 matched" in pipeline.update_videos(con)
     assert len(calls) == pipeline.CAPTION_TRIES
     assert pipeline.assess(con, con.issues.find_one())["video"]["captions"] is False
+
+
+# --- nightly update
+
+NIGHT = datetime(2026, 12, 18, 22, 1, tzinfo=IST)
+
+
+def night(con, at, monkeypatch):
+    monkeypatch.setattr(pipeline, "update_gmp", lambda d: "ok")
+    at(NIGHT)
+    add_video(con)
+    for ts, qib, big in ((NIGHT - timedelta(days=1, hours=3), .2, 1.2), (NIGHT - timedelta(hours=3), 2.5, 4.0)):
+        snap(con, qib, big, ts=ts)
+
+
+def test_nightly_update_says_where_it_stands_and_what_to_keep(con, ntfy, at, monkeypatch):
+    night(con, at, monkeypatch)
+    con.issues.insert_one(dict(_id="NOVIDEO", name="Quiet Foods Limited", start="2026-12-17", end="2026-12-22", price_low=1, price_high=2, lot=10))
+    assert "digest" in pipeline.due_jobs(con)
+    assert pipeline.digest(con) == "sent for 1" and pipeline.digest(con) == "nothing to send"
+    p = [j for m, _, j in ntfy if m == "POST"][-1]
+    assert p["title"] == "IPO update: Carlsberg India" and "Quiet" not in p["message"]
+    assert "QIB 2.5x (yesterday 0.2x), big HNI 4.0x (yesterday 1.2x)." in p["message"]
+    assert "₹10.1 lakh by Mon 21 Dec, 2:30 PM" in p["message"] and "overlap" not in p["message"]
+
+
+def test_nightly_update_adds_up_overlapping_money_and_flags_strong_ones(con, ntfy, at, monkeypatch):
+    night(con, at, monkeypatch)
+    con.issues.insert_one(dict(_id="ANJALI", name="Anjali Labtech Limited", start="2026-12-18", end="2026-12-22", price_low=512, price_high=539, lot=27))
+    con.videos.update_one({}, {"$push": {"matched": "ANJALI"}})
+    con.snapshots.insert_one(dict(symbol="ANJALI", ts=NIGHT.isoformat(), source_time=NIGHT.isoformat(), qib=14, big_hni=12, small_hni=1, retail=1, hni=1, total=1))
+    pipeline.digest(con)
+    p = [j for m, _, j in ntfy if m == "POST"][-1]
+    assert p["title"] == "Already past your rule: Anjali Labtech" and p["priority"] == 4
+    assert "can't be withdrawn" in p["message"] and "These overlap, so applying to all needs ₹20.2 lakh." in p["message"]
+    assert len(p["message"]) < 1500
+
+
+def test_nightly_update_leaves_out_closed_applied_and_skipped(con, ntfy, at, monkeypatch):
+    night(con, at, monkeypatch)
+    for status in ("applied", "skipped"):
+        con.issues.update_one({}, {"$set": {"mine": {"status": status}}})
+        assert pipeline.digest(con) == "no IPOs with a video are open"
+    con.issues.update_one({}, {"$set": {"mine": None, "end": "2026-12-18"}})
+    assert pipeline.digest(con) == "no IPOs with a video are open"
+
+
+def test_nightly_update_timing(con, at, monkeypatch):
+    at(NIGHT - timedelta(minutes=5))
+    assert "digest" not in pipeline.due_jobs(con)
+    at(NIGHT)
+    assert "digest" in pipeline.due_jobs(con)
+    monkeypatch.setitem(pipeline.JOBS, "digest", (lambda d: "done", "fast"))
+    pipeline.run_job(con, "digest")
+    at(NIGHT + timedelta(minutes=30))
+    assert "digest" not in pipeline.due_jobs(con)
+    at(NIGHT + timedelta(hours=24))
+    assert "digest" in pipeline.due_jobs(con)
+
+
+def test_strong_demand_before_the_last_day_offers_to_apply_early(con, at):
+    t = datetime(2026, 12, 18, 12, 0, tzinfo=IST)
+    at(t)
+    snap(con, 14, 12, ts=t)
+    st, n = step(con, t)
+    assert st == "open" and n["owner"] == "you" and "applied" in n["buttons"] and "can't be withdrawn" in n["text"]

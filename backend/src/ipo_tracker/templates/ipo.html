@@ -10,7 +10,7 @@
 
 {% if decision and stage == 'final' %}
 <div style="margin:16px 0;padding:12px 14px;border-left:5px solid {{ {'APPLY':'#1a7f37','WAIT':'#b26a00'}.get(decision.verdict,'#8a1c1c') }};background:#f6f6f6">
-<b style="font-size:18px">{% if not closing and decision.verdict == 'APPLY' %}Looks good so far, but wait for the last day{% else %}{{ decision.headline }}{% endif %}</b>
+<b style="font-size:18px">{% if not closing and decision.verdict == 'APPLY' %}Looks good so far{% else %}{{ decision.headline }}{% endif %}</b>
 {{ bullets(decision.reasons) }}
 {% if past_cutoff %}<b>It is past your bank's cut-off ({{ cutoff }}).</b>{% endif %}
 </div>

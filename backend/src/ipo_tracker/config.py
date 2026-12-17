@@ -62,11 +62,13 @@ class Settings(BaseModel):
     bad_listing_pct: float = Field(-15, le=0)      # worst case, until the backtest supplies one
     decision_time: str = "14:30"
     bank_cutoff: str = "16:00"
+    digest_on: bool = True          # nightly update on IPOs Anant Ladha has covered
+    digest_time: str = "22:00"
     weights_research: dict[str, float] = {"gmp": 25, "anchor": 20, "valuation": 15, "fundamentals": 15, "video": 15, "mood": 10}
     weights_final: dict[str, float] = {"gmp": 15, "anchor": 10, "valuation": 5, "fundamentals": 5, "video": 10, "mood": 5,
                                        "qib": 30, "big_hni": 15, "retail": 5}
 
-    @field_validator("decision_time", "bank_cutoff")
+    @field_validator("decision_time", "bank_cutoff", "digest_time")
     @classmethod
     def _time(cls, v: str) -> str:
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):

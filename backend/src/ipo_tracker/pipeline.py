@@ -387,7 +387,8 @@ def push_version(a: dict, kind: str) -> dict:
                 f"Chance about {o['odds'] * 100:.0f}%. {demand}{gmp} " + ". ".join(d["reasons"][1:]))
         return dict(text=text, priority=5, tags=["white_check_mark"], buttons=buttons, click=click)
     if not last_day:
-        return dict(text=f"{demand}{gmp} Don't bid yet. The decision comes on {lifecycle.day(i['end'])} at {a['decision_time']}.",
+        return dict(text=f"{demand}{gmp} You can apply now, but HNI bids can't be withdrawn, and waiting doesn't lower your chances. "
+                         f"The decision comes on {lifecycle.day(i['end'])} at {a['decision_time']}.",
                     priority=4, tags=["chart_with_upwards_trend"], buttons=buttons, click=click)
     text = f"{demand}{gmp} " + ". ".join(d["reasons"])
     level, tag = {"NO DATA": (5, "warning"), "WAIT": (4, "hourglass")}.get(d["verdict"], (3, "no_entry_sign"))
@@ -459,6 +460,66 @@ def demand_alerts(db, note: str = "") -> str:
     return f"{sent} sent"
 
 
+def digest_lines(db, a: dict, today: str) -> list[str]:
+    """Tonight's facts on one IPO, in plain sentences."""
+    i, s, out = a["i"], a["snap"], []
+    if s:
+        before = db.snapshots.find_one({"symbol": i["_id"], "ts": {"$lt": today}}, sort=[("ts", DESCENDING)])
+        def part(name, key):
+            v = s[key] or 0
+            rise = f" (yesterday {before[key] or 0:.1f}x)" if before and s["ts"] >= today else ""
+            return f"{name} {v:.1f}x{rise}"
+        out.append(f"{part('QIB', 'qib')}, {part('big HNI', 'big_hni')}.")
+    else:
+        out.append(f"Bidding opens {lifecycle.day(i['start'])}.")
+    if a["gmp"]:
+        was = f", was {a['gmp_before']:+.0f}%" if a["gmp_before"] is not None and round(a["gmp_before"]) != round(a["gmp"]["pct"]) else ""
+        out.append(f"Grey market {a['gmp']['pct']:+.0f}%{was}.")
+    if a["crossed"]:
+        out.append("Already past your demand rule. You can apply now, but HNI bids can't be withdrawn, and waiting doesn't lower your chances.")
+    return out
+
+
+def digest(db) -> str:
+    """Nightly: where each IPO he has covered stands, and the money to keep ready."""
+    cfg, t = get_settings(db), now()
+    today = t.date().isoformat()
+    if not cfg.digest_on or alerts.already_sent(db, "_", f"digest-{today}"):
+        return "nothing to send"
+    try:
+        update_gmp(db)
+    except SourceError as e:
+        log.warning("gmp before digest: %s", e)
+    rows = []
+    for i in live_issues(db):
+        if i["end"] <= today and t.time() > hhmm("17:00"):
+            continue            # bidding is over
+        if (i.get("mine") or {}).get("status") in ("applied", "skipped"):
+            continue
+        a = assess(db, i)
+        if a["video"] and (a["video"]["stance"] != "negative"):
+            rows.append(a)
+    if not rows:
+        return "no IPOs with a video are open"
+    rows.sort(key=lambda a: (a["i"]["end"], a["i"]["name"]))
+    items = [dict(name=a["i"]["name"].removesuffix(" Limited"), lines=digest_lines(db, a, today), funds=a["funds"],
+                  when=f"{lifecycle.day(a['i']['end'])}, {a['decision_time']}", crossed=a["crossed"],
+                  video=a["video"]["url"], link=phone.app_link(f"ipo/{a['i']['_id']}")) for a in rows]
+    money = [f"{x['name']}: ₹{x['funds'] / 1e5:.1f} lakh by {x['when']}." for x in items if x["funds"]]
+    # Money blocked for one IPO comes back only after its allotment, so it cannot fund another that closes before that.
+    clash = any(b["i"]["end"] <= a["allotment_day"] for a, b in zip(rows, rows[1:]))
+    if clash and len(money) > 1:
+        money.append(f"These overlap, so applying to all needs ₹{sum(x['funds'] or 0 for x in items) / 1e5:.1f} lakh.")
+    strong = [x["name"] for x in items if x["crossed"]]
+    title = f"Already past your rule: {', '.join(strong)}" if strong else f"IPO update: {', '.join(x['name'] for x in items)}"
+    text = "\n\n".join([f"{x['name']}\n{' '.join(x['lines'])}" for x in items] + ["Keep ready\n" + "\n".join(money)] * bool(money))
+    buttons = [("Open app", here)] if (here := phone.app_link()) else []
+    buttons += [(f"Video: {x['name']}"[:40], x["video"]) for x in items]
+    alerts.send(db, "_", f"digest-{today}", title, "digest.html", {"items": items, "money": money}, push=dict(
+        text=text, priority=4 if strong else 3, tags=["fire" if strong else "moon"], buttons=buttons, click=here or items[0]["video"]))
+    return f"sent for {len(items)}"
+
+
 def follow_up(db) -> str:
     """Missed-check warnings, allotment and listing reminders, and results against the prediction."""
     t, done = now(), []
@@ -508,6 +569,7 @@ def update_history(db) -> str:
 JOBS = {  # name: (function, queue). The slow queue may wait on AI; the fast one never does.
     "discover": (discover, "fast"), "gmp": (update_gmp, "fast"), "watch": (watch, "fast"),
     "demand_alerts": (demand_alerts, "fast"), "safety_net": (phone.safety_net, "fast"), "follow_up": (follow_up, "fast"),
+    "digest": (digest, "fast"),
     "videos": (update_videos, "slow"), "research": (research, "slow"), "research_alerts": (research_alerts, "slow"),
     "history": (update_history, "slow"),
 }
@@ -549,6 +611,10 @@ def due_jobs(db) -> list[str]:
     if 7 <= t.hour < 23:
         out += [j for j, m, need in (("videos", 55, True), ("research", 55, live), ("research_alerts", 10, live), ("follow_up", 55, True))
                 if need and stale(j, m)]
+    cfg = get_settings(db)
+    if cfg.digest_on and live and t.time() >= hhmm(cfg.digest_time) and stale("digest", (t - datetime.combine(
+            t.date(), hhmm(cfg.digest_time), IST)).total_seconds() / 60):
+        out.append("digest")        # late is fine until midnight; the next night starts afresh
     if slot("history", "21:30"):
         out.append("history")
     return out

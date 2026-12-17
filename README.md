@@ -43,6 +43,9 @@ score. A low score, a low expected gain or a red flag can then turn an Apply int
 His video is out, IPOs opened today, your demand rule crossing, the last-day decision, allotment and listing reminders, and
 the result. Each is sent once and kept under **Alerts**.
 
+**Every night at 10 PM** (change it in Settings) you get an update on the open IPOs he has covered: demand against yesterday, the grey market,
+and how much money to keep ready, including when closing dates overlap.
+
 **Phone:** open **Phone** in the app and follow the steps. It uses [ntfy](https://ntfy.sh), an open-source app for Android and
 iPhone. The topic name is random and works like a password. Messages never include your holdings. You can point it at your
 own ntfy server, best run somewhere other than this app.

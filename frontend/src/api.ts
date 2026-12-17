@@ -32,7 +32,7 @@ export type Choice = { provider: 'anthropic' | 'openrouter'; model: string }
 export type Settings = {
   ai_enabled: boolean
   models: Record<string, Choice>; monthly_llm_budget_usd: number; trigger_qib: number; trigger_big_hni: number; min_expected_gain_pct: number
-  min_score: number; tax_pct: number; decision_time: string; bank_cutoff: string; youtube_channel_id: string; bad_listing_pct: number
+  min_score: number; tax_pct: number; decision_time: string; bank_cutoff: string; digest_on: boolean; digest_time: string; youtube_channel_id: string; bad_listing_pct: number
   weights_research: Record<string, number>; weights_final: Record<string, number>
 }
 export type Model = { id: string; name: string; usd_in: number; usd_out: number; pdf: boolean }

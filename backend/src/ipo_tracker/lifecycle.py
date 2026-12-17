@@ -73,6 +73,9 @@ def next_action(i: dict, st: str, a: dict, cfg: Settings, now: datetime) -> dict
             return act("you", f"Watch Anant Ladha's video. Skip this IPO if he puts you off. {opens}", "watch", "skip")
         return act("app", opens if video else f"Waiting for Anant Ladha's video. {opens}", "skip")
     if st == "open":
+        if a["crossed"] and funds:
+            return act("you", f"Already past your demand rule. You can apply now, but HNI bids can't be withdrawn, and waiting until {day(i['end'])} doesn't lower your chances.",
+                       *(["watch"] if to_watch else []), "applied", "skip")
         if to_watch:
             return act("you", f"Watch Anant Ladha's video, and skip this IPO if he puts you off. The decision comes on {day(i['end'])} at {decision_at}.", "watch", "applied", "skip")
         if keen and funds:

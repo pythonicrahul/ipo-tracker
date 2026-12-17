@@ -68,6 +68,7 @@ export function Settings() {
       {num('trigger_qib', 'QIB demand (x)', .5)}{num('trigger_big_hni', 'Big HNI demand (x)', .5, 'You are alerted when both are reached.')}{s.ai_enabled && num('min_score', 'Minimum score')}{num('min_expected_gain_pct', 'Minimum expected listing gain (%)', .5, s.ai_enabled ? '' : 'Below this you get a warning, not a Skip.')}
       <label>Decision time on the last day<input type="time" value={s.decision_time} onChange={e => set({ ...s, decision_time: e.target.value })} /></label>
       <label>Your bank’s cut-off for HNI bids<input type="time" value={s.bank_cutoff} onChange={e => set({ ...s, bank_cutoff: e.target.value })} /><span className="mute small">Check with your bank. It can be earlier than the exchange’s.</span></label>
+      <label>Nightly update<input type="time" value={s.digest_time} disabled={!s.digest_on} onChange={e => set({ ...s, digest_time: e.target.value })} /><span className="check small"><input type="checkbox" checked={s.digest_on} onChange={e => set({ ...s, digest_on: e.target.checked })} aria-label="Send the nightly update" /><span className="mute">Demand and money to keep ready, for IPOs he has covered</span></span></label>
       {num('tax_pct', 'Tax on short-term gains (%)', .1)}</div></section>
     <section className="card stack"><h2>AI reading (optional)</h2>
       <label className="check"><input type="checkbox" checked={s.ai_enabled} onChange={e => set({ ...s, ai_enabled: e.target.checked })} /><span>Let AI read the prospectus, anchor list, videos and news</span></label>
@@ -80,7 +81,7 @@ export function Settings() {
     <div className="row"><button className="btn main" disabled={!dirty || save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</button>{dirty && <button type="button" className="btn" onClick={() => set(q.data)}>Discard changes</button>}{save.isSuccess && !dirty && <span className="good" role="status">Saved</span>}</div><Err e={save.error} /></form>
 }
 
-const JOB: Record<string, string> = { discover: 'Find IPOs', gmp: 'Grey market prices', watch: 'Check bids', demand_alerts: 'Demand and decision alerts', safety_net: 'Standby warnings on ntfy', follow_up: 'Allotment, listing and results', videos: 'Find his videos', research: 'Headlines and documents', research_alerts: 'Research alerts', history: 'Update history' }
+const JOB: Record<string, string> = { discover: 'Find IPOs', gmp: 'Grey market prices', watch: 'Check bids', demand_alerts: 'Demand and decision alerts', safety_net: 'Standby warnings on ntfy', follow_up: 'Allotment, listing and results', digest: 'Nightly update', videos: 'Find his videos', research: 'Headlines and documents', research_alerts: 'Research alerts', history: 'Update history' }
 
 export function Health() {
   const qc = useQueryClient()
