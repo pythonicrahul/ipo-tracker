@@ -116,6 +116,9 @@ the variable `DEPLOY_ENABLED=true` and the secrets `DEPLOY_HOST`, `DEPLOY_KEY` a
 restrict,command="/home/ubuntu/ipo-tracker/deploy/deploy.sh" ssh-ed25519 AAAA...
 ```
 
+**AI keys** live in GitHub too: set the secrets `GEMINI_API_KEY` and `GROQ_API_KEY`, then use **Run workflow** on the Actions page. The
+deploy copies them into the server's `.env`. The value `unset` leaves the server alone, and `remove` clears the key.
+
 ## Maintenance
 
 ```

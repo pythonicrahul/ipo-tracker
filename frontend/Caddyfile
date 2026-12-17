@@ -2,7 +2,7 @@
 	admin off
 }
 
-# /       public landing page (frontend/site)
+# /       public landing page (frontend/site), always, signed in or not
 # /app/   the React app, behind the login
 # /api/   FastAPI, which checks the login itself
 {$SITE_ADDRESS::8080} {
@@ -36,16 +36,13 @@
 	}
 
 	handle {
-		# Signed-in visitors, and home-screen icons and alerts from before the app moved, go straight to the app.
-		@signedin {
-			path /
-			header Cookie *ipo_session=*
-		}
-		redir @signedin /app/ 302
 		root * /srv/site
 		# The two hashes are the landing page's small inline scripts; change one and its hash must change too.
 		header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-tLacyvDXM7iOBdrKicHZHGDOpIjXw5dTwO25l/lTFaI=' 'sha256-1bYHHe3SE5ji7T/2HhIPPaOd3hoICy83QpaTDL+iRYk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-		header Cache-Control "public, max-age=600"
+		@asset path /assets/* /fonts/*
+		header @asset Cache-Control "public, max-age=86400"
+		@doc not path /assets/* /fonts/*
+		header @doc Cache-Control no-cache
 		file_server
 	}
 }

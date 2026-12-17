@@ -2,6 +2,7 @@ name: CI
 on:
   push: {branches: [main]}
   pull_request:
+  workflow_dispatch:      # "Run workflow" on the Actions page: use it after changing a secret
 permissions: {contents: read}
 concurrency: {group: "ci-${{ github.ref }}", cancel-in-progress: false}
 
@@ -26,7 +27,7 @@ jobs:
           APP_HOST=example.com docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
 
   images:
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-24.04-arm        # same processor type as the server
     timeout-minutes: 25
@@ -46,7 +47,7 @@ jobs:
           docker push -q "$IMAGE:$GITHUB_SHA"
 
   deploy:
-    if: github.event_name == 'push' && vars.DEPLOY_ENABLED == 'true'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     needs: images
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -60,8 +61,10 @@ jobs:
           HOST: ${{ secrets.DEPLOY_HOST }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
           umask 077
           printf '%s\n' "$KEY" > key
           printf '%s\n' "$KNOWN_HOSTS" > known_hosts
-          printf '%s\n' "$TOKEN" | ssh -i key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes "ubuntu@$HOST" "$GITHUB_SHA"
+          printf '%s\n' "$TOKEN" "GEMINI_API_KEY=$GEMINI_API_KEY" "GROQ_API_KEY=$GROQ_API_KEY" | ssh -i key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes "ubuntu@$HOST" "$GITHUB_SHA"
