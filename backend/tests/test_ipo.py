@@ -758,7 +758,7 @@ def test_phone_links_open_the_app_when_it_is_public(con, ntfy, monkeypatch):
     snap(con, 60, 30)
     pipeline.demand_alerts(con)
     p = [j for m, _, j in ntfy if m == "POST"][0]
-    assert p["click"] == "https://ipo.example.com/#/ipo/CARLINDIA" and p["actions"][0]["label"] == "Open IPO"
+    assert p["click"] == "https://ipo.example.com/app/#/ipo/CARLINDIA" and p["actions"][0]["label"] == "Open IPO"
 
 
 def test_captions_are_not_requested_forever(con, monkeypatch):

@@ -1,4 +1,4 @@
-import '@fontsource-variable/inter'
+import '@fontsource-variable/ibm-plex-sans'
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -18,9 +18,9 @@ type Session = { signed_in: boolean; password: boolean }
 function Login() {
   const qc = useQueryClient(), [password, set] = useState('')
   const m = useMutation({ mutationFn: () => api<Session>('login', 'POST', { password }), onSuccess: () => qc.resetQueries() })
-  return <div className="login"><form className="card" onSubmit={e => { e.preventDefault(); m.mutate() }}><img src="/icon.svg" alt="" /><div><h1>IPO tracker</h1><p className="mute">Sign in to see your IPOs.</p></div>
+  return <div className="login"><form className="card" onSubmit={e => { e.preventDefault(); m.mutate() }}><img src={import.meta.env.BASE_URL + "icon.svg"} alt="" /><div><h1>IPO tracker</h1><p className="mute">Sign in to see your IPOs.</p></div>
     <input type="text" name="username" autoComplete="username" value="ipo" readOnly hidden /><label className="field">Password<input type="password" autoComplete="current-password" autoFocus required value={password} onChange={e => set(e.target.value)} /></label>
-    <Err e={m.error} /><button className="btn main" disabled={m.isPending}>{m.isPending ? 'Signing in…' : 'Sign in'}</button></form></div>
+    <Err e={m.error} /><button className="btn main" disabled={m.isPending}>{m.isPending ? 'Signing in…' : 'Sign in'}</button><a href="/" className="small">What is IPO tracker?</a></form></div>
 }
 
 function Shell({ session }: { session: Session }) {
@@ -29,7 +29,7 @@ function Shell({ session }: { session: Session }) {
   const h = useQuery({ queryKey: ['health'], queryFn: () => api<H>('health'), refetchInterval: 60000 }).data
   const out = useMutation({ mutationFn: () => api('logout', 'POST'), onSuccess: () => qc.resetQueries() })
   const failed = h?.jobs.filter(j => j.ok === false).length ?? 0
-  return <div className="shell"><header className="side"><a className="brand" href="#/"><img src="/icon.svg" alt="" />IPO tracker</a>
+  return <div className="shell"><header className="side"><a className="brand" href="#/"><img src={import.meta.env.BASE_URL + "icon.svg"} alt="" />IPO tracker</a>
     <nav>{NAV.map(([k, n, d]) => <a key={k} href={'#/' + k} aria-current={k === page || (k === '' && page === 'ipo') ? 'page' : undefined}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={d} /></svg>{n}</a>)}</nav>
     <div className="foot">{h && <a href="#/health"><i className={'dot ' + (h.scheduler_minutes > 3 ? 'bad' : failed ? 'warn' : '')} />{h.scheduler_minutes > 3 ? 'Not running' : failed ? `${failed} job${failed > 1 ? 's' : ''} failing` : 'Running normally'}</a>}
       {session.password && <button className="link small" style={{ justifySelf: 'start', color: 'inherit' }} onClick={() => out.mutate()}>Sign out</button>}</div></header>

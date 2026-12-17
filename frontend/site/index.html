@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en-IN" data-type="software" data-radius="sharp" data-ground="sky" data-buttons="tonal" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>IPO tracker: QIB and HNI demand alerts for Indian mainboard IPOs</title>
+<meta name="description" content="An open-source app that reads QIB and HNI bids for Indian mainboard IPOs and sends your phone an apply, wait or skip on the last day.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="IPO tracker: QIB and HNI demand alerts for Indian mainboard IPOs">
+<meta property="og:description" content="Live demand, allotment odds and a last-day alert on your phone. Open source.">
+<meta property="og:image" content="share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="robots" content="noindex">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#f7f9fa">
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<style>
+:root {
+  --p-bg: #f7f9fa; --p-surface: #ecf0f2; --p-ink: #1f3038; --p-muted: #5d6b72;
+  --p-accent: #0d7480; --p-accent-ink: #ffffff; --p-action: #0d7480; --p-action-ink: #ffffff;
+  --p-inv-bg: #1f3038; --p-inv-surface: #2c3c44; --p-inv-ink: #f7f9fa; --p-inv-muted: #9ea7ab;
+  --p-inv-accent: #f7f9fa; --p-inv-accent-ink: #1f3038; --p-inv-action: #f7f9fa; --p-inv-action-ink: #1f3038;
+  --font-display: "IBM Plex Sans", system-ui, sans-serif;
+  --font-text: "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.025em;
+  --display-tracking-xl: -0.035em;
+  --ly-scale: 0.98;
+}
+</style>
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/ui/notify/fragment.css">
+<link rel="stylesheet" href="page.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/marquee-row/moment.js">
+</head>
+<body>
+<!-- type: software
+     deal: hero split, nav nav-centre, close close-word, footer footer-dark, rhythm dark-band, buttons tonal, mark wordmark,
+     palette cool-white-slate, type plex, radius sharp, grounds none. moments: marquee-row (in #record) -->
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top">IPO tracker</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#app">App</a></div>
+      <div class="nav__item"><a class="nav__link" href="#record">Record</a></div>
+      <div class="nav__item"><a class="nav__link" href="#alerts">Alerts</a></div>
+      <div class="nav__item"><a class="nav__link" href="#odds">Odds</a></div>
+      <div class="nav__item"><a class="nav__link" href="#questions">Questions</a></div>
+      <div class="nav__item"><a class="nav__link" href="/app/">Sign in</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="https://github.com/pythonicrahul/ipo-tracker">Get the code</a>
+      <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><span></span></button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--split" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <h1 id="hero-h">IPO demand tracker for HNI bidders in India</h1>
+        <p class="hero__lead">It reads QIB and HNI bids from NSE every 10 minutes on the last day, then sends your phone apply, wait or skip at 2:30 PM.</p>
+        <div class="btn-row"><a class="btn btn--primary" href="https://github.com/pythonicrahul/ipo-tracker">Get the code</a><a class="btn btn--secondary" href="#record">See the record</a></div>
+      </div>
+      <div class="hero__media span-6 start-7 frame frame--lit" data-visual>
+        <div class="hv">
+          <div class="ui hv__card" role="img" aria-label="The app's card for ENCUBE: QIB 226.4x and big HNI 73.8x, both above the 10x rule">
+            <div class="hv__head"><span class="hv__mono">E</span><span><b>ENCUBE</b><small>Final demand, December 2026</small></span><span class="lp__chip" data-met>Passes</span></div>
+            <div class="dm"><div class="dm__top"><span>QIB</span><span class="dm__val"><b>226.4x</b> <span>✓ of 10x</span></span></div><div class="dm__rail"><i style="width:100%" data-met></i><u style="left:52.0%"></u></div></div><div class="dm"><div class="dm__top"><span>Big HNI</span><span class="dm__val"><b>73.8x</b> <span>✓ of 10x</span></span></div><div class="dm__rail"><i style="width:93.5%" data-met></i><u style="left:52.0%"></u></div></div><div class="dm"><div class="dm__top"><span>Retail</span><span class="dm__val"><b>8x</b> <span>of 10x</span></span></div><div class="dm__rail"><i style="width:47.6%"></i><u style="left:52.0%"></u></div></div>
+            <dl class="hv__facts"><div><dt>Your rule</dt><dd>10x and 10x</dd></div><div><dt>Opened at</dt><dd>+43.8%</dd></div></dl>
+          </div>
+          <div class="ui ui-notify hv__note" data-ui="notify" role="img" aria-label="Phone alert: demand rule crossed"><ul class="ui-notify__list"><li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Demand rule crossed: ENCUBE<time>now</time></span><span class="ui-note__body">QIB and big HNI are both past 10x</span></span></li></ul></div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="app" aria-labelledby="app-h">
+    <div class="wrap">
+      <div class="grid"><h2 class="span-5" id="app-h">Every open mainboard IPO in one list</h2>
+        <p class="span-6 start-7 t-lead">Pick an IPO to see its demand against your rule, the grey market price and the next thing to do. SME issues are left out.</p></div>
+      <div class="ui app fill" role="img" aria-label="The app: a list of IPOs with their QIB and big HNI demand, and ENCUBE open beside it">
+        <div class="app__pane app__pane--list"><div class="lp__bar"><b>IPOs</b><span>QIB</span><span>Big HNI</span><span>10x rule</span></div><ul class="lp"><li class="is-on"><b>ENCUBE</b><span class="lp__n">226.4x</span><span class="lp__n">73.8x</span><span class="lp__chip" data-met>Passes</span></li><li><b>TONBO</b><span class="lp__n">293.6x</span><span class="lp__n">184.7x</span><span class="lp__chip" data-met>Passes</span></li><li><b>ORIENTCABL</b><span class="lp__n">182.8x</span><span class="lp__n">123.2x</span><span class="lp__chip" data-met>Passes</span></li><li><b>JPL</b><span class="lp__n">70.6x</span><span class="lp__n">15.9x</span><span class="lp__chip" data-met>Passes</span></li><li><b>MONOMARK</b><span class="lp__n">133.3x</span><span class="lp__n">274.4x</span><span class="lp__chip" data-met>Passes</span></li><li><b>SFCTECH</b><span class="lp__n">18.8x</span><span class="lp__n">14.5x</span><span class="lp__chip" data-met>Passes</span></li><li><b>ZETWERK</b><span class="lp__n">4.7x</span><span class="lp__n">1.7x</span><span class="lp__chip">Misses</span></li><li><b>MAHACOAL</b><span class="lp__n">4.9x</span><span class="lp__n">0.6x</span><span class="lp__chip">Misses</span></li><li><b>VERITASFIN</b><span class="lp__n">3.1x</span><span class="lp__n">0.7x</span><span class="lp__chip">Misses</span></li><li><b>INCRDFIN</b><span class="lp__n">13x</span><span class="lp__n">1.8x</span><span class="lp__chip">Misses</span></li></ul></div>
+        <div class="app__pane app__pane--open"><div class="op">
+          <div class="op__head"><div><b>ENCUBE</b><small>Bidding closed, listed 10 December</small></div><span class="lp__chip" data-met>Passes</span></div>
+          <div class="op__cols"><div class="op__block"><div class="dm"><div class="dm__top"><span>QIB</span><span class="dm__val"><b>226.4x</b> <span>✓ of 10x</span></span></div><div class="dm__rail"><i style="width:100%" data-met></i><u style="left:52.0%"></u></div></div><div class="dm"><div class="dm__top"><span>Big HNI</span><span class="dm__val"><b>73.8x</b> <span>✓ of 10x</span></span></div><div class="dm__rail"><i style="width:93.5%" data-met></i><u style="left:52.0%"></u></div></div><div class="dm"><div class="dm__top"><span>Retail</span><span class="dm__val"><b>8x</b> <span>of 10x</span></span></div><div class="dm__rail"><i style="width:47.6%"></i><u style="left:52.0%"></u></div></div></div>
+          <div class="op__block"><p class="op__label">What decides</p><ul class="op__checks"><li><i>✓</i>QIB at 10x or more</li><li><i>✓</i>Big HNI at 10x or more</li><li><i>✓</i>You have not skipped it</li></ul></div></div>
+          <div class="op__block"><p class="op__label">What a bid was worth at closing demand</p>
+            <div class="op__t"><span>Category</span><span>Chance of shares</span><span>Shares if you win</span><b>Big HNI, ₹10 lakh</b><span>about 6%</span><span>about ₹2 lakh</span><b>Small HNI, ₹2 lakh</b><span>by its own demand</span><span>about ₹2 lakh</span></div></div>
+          <div class="op__block"><p class="op__label">What happened</p><p>It opened 43.8% above the issue price.</p></div>
+        </div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="record" aria-labelledby="record-h">
+    <div class="wrap">
+      <div class="section-head"><h2 id="record-h">How the 10x rule did in 2026</h2><p>Final demand against the opening price on listing day, for 120 mainboard IPOs.</p></div>
+      <div class="rt"><table><thead><tr><th scope="col">IPOs you would have applied to</th><th scope="col">How many</th><th scope="col">Average opening gain</th><th scope="col">Opened at a loss</th></tr></thead><tbody><tr class=is-key><th scope="row">Both at 10x or more</th><td>62</td><td>+26.9%</td><td>3%</td></tr><tr><th scope="row">QIB at 50x, big HNI at 10x</th><td>47</td><td>+32.4%</td><td>2%</td></tr><tr><th scope="row">Both at 20x or more</th><td>54</td><td>+29.8%</td><td>4%</td></tr><tr><th scope="row">Every IPO</th><td>120</td><td>+13.4%</td><td>22%</td></tr><tr><th scope="row">Missed the 10x rule</th><td>58</td><td>−0.9%</td><td>43%</td></tr></tbody></table></div>
+      <div class="ticker" data-moment="marquee-row" data-moment-opts='{"speed": 36}'><ul class="mo-mq__track"><li>ENCUBE +43.8%</li><li>TONBO +65.7%</li><li>ORIENTCABL +65.4%</li><li>JPL +21.4%</li><li>MONOMARK +18.5%</li><li>SFCTECH +7.6%</li><li>ZETWERK +5.5%</li><li>MAHACOAL −1.5%</li><li>VERITASFIN −7.4%</li><li>INCRDFIN −0.2%</li></ul></div>
+    </div>
+  </section>
+
+  <section class="section" id="alerts" style="--hm: 2" aria-labelledby="alerts-h">
+    <div class="wrap">
+      <div class="section-head"><h2 id="alerts-h">IPO alerts on your phone</h2><p>They arrive through ntfy, a free app for Android and iPhone. Your holdings are never in the message.</p></div>
+      <div class="grid">
+        <article class="card card--row card--open span-4 m-nolift"><h3>IPO decision alert</h3><p>One message at 2:30 PM, with the share count to bid and your bank’s cut-off.</p><div class="panel"><div class="stage"><div class="at-rise fit" style="--fit-max:360px;--ax:20px;--ay:36px"><div class="ui ui-notify" data-ui="notify" role="img" aria-label="Two last-day alerts, one apply and one skip"><ul class="ui-notify__list"><li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Apply in Big HNI<time>14:30</time></span><span class="ui-note__body">2,380 shares at ₹425, before 4:00 PM</span></span></li><li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Skip<time>14:30</time></span><span class="ui-note__body">QIB 1.6x, big HNI 4.4x</span></span></li></ul></div></div></div></div></article>
+        <article class="card card--row card--open span-4 m-nolift"><h3>Nightly IPO report</h3><p>At 10 PM: demand against yesterday, and the money to keep ready.</p><div class="panel"><div class="stage"><div class="at-rise fit" style="--fit-max:360px;--ax:20px;--ay:36px"><div class="ui ui-notify" data-ui="notify" role="img" aria-label="The nightly update with the money to keep ready"><ul class="ui-notify__list"><li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M12.5 9.5A5 5 0 1 1 6.5 3.5a4 4 0 0 0 6 6Z"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Nightly update<time>22:00</time></span><span class="ui-note__body">QIB 2.5x, yesterday 0.2x</span></span></li><li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M3 5h10v7H3zM3 7.5h10"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Keep ready<time>22:00</time></span><span class="ui-note__body">₹10.1 lakh by Monday, 2:30 PM</span></span></li></ul></div></div></div></div></article>
+        <article class="card card--row card--open span-4 m-nolift"><h3>IPO tracker offline alert</h3><p>A message waits at ntfy and reaches you only if the app misses a decision.</p><div class="panel"><div class="stage"><div class="at-rise fit" style="--fit-max:360px;--ax:20px;--ay:36px"><div class="ui ui-notify" data-ui="notify" role="img" aria-label="Two warnings sent when the app is offline"><ul class="ui-notify__list"><li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M8 3v6M8 12v.5"/></svg></span><span class="ui-note__text"><span class="ui-note__title">No IPO decision was made<time>14:42</time></span><span class="ui-note__body">Check on NSE before 4:00 PM</span></span></li><li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M8 3v6M8 12v.5"/></svg></span><span class="ui-note__text"><span class="ui-note__title">IPO tracker looks offline<time>14:10</time></span><span class="ui-note__body">The decision is due at 2:30 PM</span></span></li></ul></div></div></div></div></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-inverse" id="odds" aria-labelledby="odds-h">
+    <div class="wrap"><div class="grid">
+      <div class="span-5 odds__text"><h2 id="odds-h">Allotment odds on a ₹10 lakh bid</h2>
+        <p class="t-lead">When big HNI is oversubscribed, a draw picks the winners, and each one gets about ₹2 lakh of shares.</p>
+        <p>So 100x demand promises a strong listing and leaves you 5 chances in 100. The app shows both. Its odds came within 10% of three allotment notices published in 2026.</p></div>
+      <div class="span-6 start-7 ui ob" role="img" aria-label="Chance of allotment for a 10 lakh rupee bid: 96 in 100 at 5x demand, 48 at 10x, 24 at 20x, 10 at 50x and 5 at 100x">
+        <p class="ob__h"><span>Big HNI demand</span><span>Chance of getting shares</span></p><ul><li><span class="ob__x">5x</span><span class="ob__rail"><i style="width:96%"></i></span><b>96 in 100</b></li><li><span class="ob__x">10x</span><span class="ob__rail"><i style="width:48%"></i></span><b>48 in 100</b></li><li><span class="ob__x">20x</span><span class="ob__rail"><i style="width:24%"></i></span><b>24 in 100</b></li><li><span class="ob__x">50x</span><span class="ob__rail"><i style="width:10%"></i></span><b>10 in 100</b></li><li><span class="ob__x">100x</span><span class="ob__rail"><i style="width:5%"></i></span><b>5 in 100</b></li></ul></div>
+    </div></div>
+  </section>
+
+  <section class="section" id="questions" aria-labelledby="q-h">
+    <div class="wrap"><div class="grid">
+      <div class="span-5 odds__text"><h2 id="q-h">Questions about running the app</h2><p class="t-lead">It is a personal project, published so others can read the code and run their own copy.</p>
+        <div class="ui term" role="img" aria-label="The commands that start the app: clone the repository, copy the settings file, start the containers"><p class="term__bar">Terminal</p><pre><span>$</span> git clone https://github.com/pythonicrahul/ipo-tracker
+<span>$</span> cd ipo-tracker
+<span>$</span> cp .env.example .env
+<span>$</span> docker compose up -d --build
+<b>✓ web, api, 2 workers, beat, mongo, redis</b>
+<b>✓ open localhost:8080</b></pre></div></div>
+      <div class="span-6 start-7 faq">
+        <div class="faq__item"><h3>Does the app place bids?</h3><p>No. You bid through your bank or broker and record it in the app.</p></div>
+        <div class="faq__item"><h3>What does the server need?</h3><p>Docker and about 1 GB of memory. Use a server in India: NSE refuses some cloud providers.</p></div>
+        <div class="faq__item"><h3>Does the IPO tracker need AI?</h3><p>No. Fixed rules decide. A model can read prospectuses if you add a key.</p></div>
+        <div class="faq__item"><h3>Is an alert investment advice?</h3><p>No. Grey market prices are unofficial, and IPOs that passed the rule have opened at a loss.</p></div>
+      </div>
+    </div></div>
+  </section>
+</main>
+
+<footer class="footer closing footer--dark ground-inverse" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--word">
+      <div class="close__row"><h2 id="close-h">Run your own IPO tracker</h2><a class="btn btn--primary" href="https://github.com/pythonicrahul/ipo-tracker">Get the code</a></div>
+      <p class="close__word" aria-hidden="true">IPO tracker</p>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4"><p class="footer__lede">Demand alerts for Indian mainboard IPOs.</p></div>
+        <div class="span-2 footer__col"><h3>App</h3><ul><li><a href="#app">IPO list</a></li><li><a href="/app/">Sign in</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Record</h3><ul><li><a href="#record">10x rule in 2026</a></li><li><a href="#odds">Allotment odds</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Alerts</h3><ul><li><a href="#alerts">Phone alerts</a></li><li><a href="https://ntfy.sh">ntfy app</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Questions</h3><ul><li><a href="#questions">Before you run it</a></li><li><a href="https://github.com/pythonicrahul/ipo-tracker/issues">Report a problem</a></li></ul></div>
+      </div>
+      <div class="footer__legal"><span>IPO tracker, 2026</span><span>Demand figures from NSE, NSE and BSE bids combined</span></div>
+    </div>
+  </div>
+</footer>
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+</body>
+</html>
