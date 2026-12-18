@@ -603,7 +603,7 @@ def heartbeat(db) -> None:
         set_meta(db, "gap_note", {"text": f"The app had not run for {gap / 60:.1f} hours before this, so this may be late.",
                                   "until": (t + timedelta(minutes=20)).isoformat()})
     beat = {"last_ok": t.isoformat(), "ts": t.isoformat(), "ok": True}
-    if gap > 3:
+    if gap > 3 or not (db.runs.find_one({"_id": "heartbeat"}) or {}).get("since"):
         beat["since"] = t.isoformat()       # start of the current unbroken run
     db.runs.update_one({"_id": "heartbeat"}, {"$set": beat}, upsert=True)
     if 10 < gap < 1e8:

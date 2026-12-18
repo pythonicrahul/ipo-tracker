@@ -896,3 +896,25 @@ def test_api_can_reread_a_video(con, client, ai, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     assert "cautious" in client.post("/api/videos/abcdefghijk/reread", headers=h).json()["message"]
     assert client.get("/api/issues").json()["issues"][0]["video"]["source"] == "ai"
+
+
+def test_a_steady_app_is_known_as_steady_even_without_a_gap(con, at):
+    """Regression: "since" was only written after a gap, so a heartbeat older than the field never got one,
+    and the "looks offline" warning went out while the app was running fine."""
+    t = datetime(2026, 12, 21, 13, 0, tzinfo=IST)
+    con.runs.insert_one({"_id": "heartbeat", "last_ok": (t - timedelta(minutes=1)).isoformat(), "ok": True})
+    at(t)
+    pipeline.heartbeat(con)
+    assert con.runs.find_one({"_id": "heartbeat"})["since"] == t.isoformat()
+    for m in range(1, 70):
+        at(t + timedelta(minutes=m))
+        pipeline.heartbeat(con)
+    assert con.runs.find_one({"_id": "heartbeat"})["since"] == t.isoformat()
+
+
+def test_no_offline_warning_when_the_app_is_steady(con, ntfy, at):
+    con.runs.insert_one({"_id": "heartbeat", "since": datetime(2026, 12, 21, 9, 0, tzinfo=IST).isoformat()})
+    at(datetime(2026, 12, 21, 13, 0, tzinfo=IST))
+    assert "wake-20261221" in phone.wanted(con)              # still far off: kept in case the app stops
+    at(datetime(2026, 12, 21, 14, 6, tzinfo=IST))
+    assert "wake-20261221" not in phone.wanted(con)
